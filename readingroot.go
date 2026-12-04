@@ -64,11 +64,14 @@ main > .listview:first-child{margin-top:0}
   background:var(--border);position:relative}
 a.ko-day:hover{outline:2px solid var(--accent);outline-offset:1px}
 .ko-day-void{background:transparent}
+/* The bands are a DATA colour, not the house accent: the accent is graphite, and five greys said
+   nothing about how much was read (owner ef07a351). The done hue is the one the month view's
+   second book already uses. */
 .ko-l0{background:var(--border)}
-.ko-l1{background:color-mix(in srgb,var(--accent) 25%,transparent)}
-.ko-l2{background:color-mix(in srgb,var(--accent) 45%,transparent)}
-.ko-l3{background:color-mix(in srgb,var(--accent) 70%,transparent)}
-.ko-l4{background:var(--accent)}
+.ko-l1{background:color-mix(in srgb,var(--done) 25%,transparent)}
+.ko-l2{background:color-mix(in srgb,var(--done) 45%,transparent)}
+.ko-l3{background:color-mix(in srgb,var(--done) 70%,transparent)}
+.ko-l4{background:var(--done)}
 .ko-day-marked::after{content:"";position:absolute;right:1px;top:1px;width:3px;height:3px;
   border-radius:50%;background:var(--card);box-shadow:0 0 0 1px var(--accent)}
 .ko-legend{display:flex;align-items:center;gap:var(--sp-2);margin:var(--sp-2) 0;
