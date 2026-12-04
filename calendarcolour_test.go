@@ -77,7 +77,7 @@ func TestEveryBookToneIsAHueAndTheyDiffer(t *testing.T) {
 		seen := map[string]string{}
 		for i := 0; i <= 4; i++ {
 			cls := "ko-t" + strconv.Itoa(i)
-			rule := regexp.MustCompile(`\.` + cls + `\{--bar:var\(--([a-z-]+)\)`).FindStringSubmatch(css)
+			rule := regexp.MustCompile(`\.` + cls + `\{--bar:var\(--([a-z0-9-]+)\)`).FindStringSubmatch(css)
 			if rule == nil {
 				t.Fatalf("no --bar token on .%s", cls)
 			}
@@ -94,5 +94,19 @@ func TestEveryBookToneIsAHueAndTheyDiffer(t *testing.T) {
 			}
 			seen[colour] = cls
 		}
+	}
+}
+
+// The calendar's colours are the shared palette's tokens, never a literal: dynlint holds hardcoded_hex_colour at zero for this plug
+// (the rail refused 851d611 for two, a plug-local blue). The first book's blue is the palette's data blue, --mark-2.
+func TestTheCalendarHasNoHexLiteral(t *testing.T) {
+	hex := regexp.MustCompile(`#[0-9a-fA-F]{6}\b`)
+	for name, css := range map[string]string{"koCalCSS": koCalCSS(), "koReadingCSS": koReadingCSS} {
+		if m := hex.FindAllString(css, -1); len(m) > 0 {
+			t.Errorf("%s has hex literals %v: use a palette token (var(--…))", name, m)
+		}
+	}
+	if !strings.Contains(koCalCSS(), ".ko-t0{--bar:var(--mark-2)") {
+		t.Error("the first book's tone is not the palette's data blue (--mark-2)")
 	}
 }

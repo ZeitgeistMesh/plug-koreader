@@ -358,10 +358,8 @@ func dayTip(d calDay) string { return webui.TipAttr(strings.Join(d.Titles, "\n")
 func koCalCSS() string {
 	var b strings.Builder
 	b.WriteString(`<style>
-/* The first book's tone is blue. The palette's blue is the info token, which is graphite now, so the
-   hue is this page's own, in both themes (owner ef07a351: the calendar had gone grey). */
-:root{--ko-blue:#58a6ff}
-:root[data-theme="light"]{--ko-blue:#0969da}
+/* The first book's tone is blue. The palette's blue is the info token, which is graphite now, so the hue is the
+   palette's data blue, --mark-2 (a chart colour, a hue in both themes; owner ef07a351: the calendar had gone grey). */
 .ko-calnav{display:flex;align-items:center;gap:var(--sp-2);margin:0 0 var(--sp-2)}
 .ko-calmonth{flex:1;text-align:center;font-weight:600}
 .ko-mcal{display:grid;gap:var(--sp-1)}
@@ -382,7 +380,7 @@ a.ko-dn{text-decoration:none}
 .ko-ticks{display:grid;grid-template-columns:repeat(24,minmax(0,1fr));align-items:end;height:var(--ko-row);margin:0 1px 1px}
 .ko-ticks i{display:block;background:var(--muted);border-radius:1px}
 .ko-k0{height:1px;opacity:.3}.ko-k1{height:25%}.ko-k2{height:50%}.ko-k3{height:75%}.ko-k4{height:100%}
-.ko-t0{--bar:var(--ko-blue);background:color-mix(in srgb,var(--ko-blue) 35%,var(--card))}
+.ko-t0{--bar:var(--mark-2);background:color-mix(in srgb,var(--mark-2) 35%,var(--card))}
 .ko-t1{--bar:var(--done);background:color-mix(in srgb,var(--done) 35%,var(--card))}
 .ko-t2{--bar:var(--special);background:color-mix(in srgb,var(--special) 35%,var(--card))}
 .ko-t3{--bar:var(--warn);background:color-mix(in srgb,var(--warn) 35%,var(--card))}
