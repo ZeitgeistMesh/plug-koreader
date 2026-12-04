@@ -256,7 +256,17 @@ func buildReadingIndex(events []ReadEvent, loc *time.Location) *readingIndex {
 		day.Books = append(day.Books, *bd)
 	}
 	for _, day := range idx.Days {
-		sort.Slice(day.Books, func(i, j int) bool { return day.Books[i].Seconds > day.Books[j].Seconds })
+		sort.Slice(day.Books, func(i, j int) bool {
+			a, b := day.Books[i], day.Books[j]
+			if a.Seconds != b.Seconds {
+				return a.Seconds > b.Seconds
+			}
+			// Equal time: the books came out of a map, so without a tie-break their order (and the day's hint, which lists them) changed run to run.
+			if a.Title != b.Title {
+				return a.Title < b.Title
+			}
+			return a.BookMD5 < b.BookMD5
+		})
 		idx.Dates = append(idx.Dates, day.Date)
 	}
 	sort.Strings(idx.Dates)
