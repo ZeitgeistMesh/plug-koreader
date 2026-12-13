@@ -104,6 +104,36 @@ function ZmSync:addToMainMenu(menu_items)
                 callback = function() self:showVisionCards() end,
             },
             {
+                -- The buffer is never silent: how many grades are waiting is on the menu.
+                text_func = function() return self:pendingText() end,
+                keep_menu_open = true,
+                callback = function() self:syncGradesNow() end,
+            },
+            {
+                text = _("Sync grades now"),
+                keep_menu_open = true,
+                callback = function() self:syncGradesNow() end,
+            },
+            {
+                text_func = function() return T(_("Cards per screen: %1"), tostring(self:visionPerScreen())) end,
+                keep_menu_open = true,
+                sub_item_table = {
+                    { text = _("1"), radio = true, checked_func = function() return self:visionPerScreen() == 1 end,
+                      callback = function() self.settings:saveSetting("vision_per_screen", 1) self.settings:flush() end },
+                    { text = _("2"), radio = true, checked_func = function() return self:visionPerScreen() == 2 end,
+                      callback = function() self.settings:saveSetting("vision_per_screen", 2) self.settings:flush() end },
+                    { text = _("3"), radio = true, checked_func = function() return self:visionPerScreen() == 3 end,
+                      callback = function() self.settings:saveSetting("vision_per_screen", 3) self.settings:flush() end },
+                    { text = _("4"), radio = true, checked_func = function() return self:visionPerScreen() == 4 end,
+                      callback = function() self.settings:saveSetting("vision_per_screen", 4) self.settings:flush() end },
+                },
+            },
+            {
+                text_func = function() return T(_("Days to keep ready: %1"), tostring(self:visionDays())) end,
+                keep_menu_open = true,
+                callback = function(touchmenu_instance) self:showDaysDialog(touchmenu_instance) end,
+            },
+            {
                 -- THE ESCAPE HATCH FOR A CURSOR THAT IS AHEAD OF THE DATA.
                 --
                 -- The cursor only moves forward, which is what stops an empty or retried
@@ -1116,7 +1146,9 @@ function ZmSync:koreaderVersion()
     return "unknown"
 end
 
--- post sends JSON and returns ok, decoded-or-message.
+-- post sends JSON and returns ok, decoded-or-message. On a failure the third value is the HTTP status
+-- when the server ANSWERED, and nil when nothing did (no network, refused, timed out): the Vision
+-- grade buffer needs the difference, to tell an outage from a refusal.
 function ZmSync:post(path, body, token)
     local http = require("socket.http")
     local ltn12 = require("ltn12")
@@ -1162,10 +1194,10 @@ function ZmSync:post(path, body, token)
     -- A reply that is not a JSON object (empty body, a proxy's HTML page, `null`) is a
     -- failure, never a success the caller has to guess about.
     if not decoded_ok or type(decoded) ~= "table" then
-        return false, T("HTTP %1", tostring(code or status or "?"))
+        return false, T("HTTP %1", tostring(code or status or "?")), type(code) == "number" and code or nil
     end
     if type(code) == "number" and code >= 400 then
-        return false, decoded.message or T("HTTP %1", tostring(code))
+        return false, decoded.message or T("HTTP %1", tostring(code)), code
     end
     return true, decoded
 end
@@ -1200,201 +1232,17 @@ function ZmSync:get(path, token)
     if r == nil then return false, tostring(code or "no reply") end
     local decoded_ok, decoded = pcall(JSON.decode, table.concat(sink))
     if not decoded_ok or type(decoded) ~= "table" then
-        return false, T("HTTP %1", tostring(code or status or "?"))
+        return false, T("HTTP %1", tostring(code or status or "?")), type(code) == "number" and code or nil
     end
     if type(code) == "number" and code >= 400 then
-        return false, decoded.message or T("HTTP %1", tostring(code))
+        return false, decoded.message or T("HTTP %1", tostring(code)), code
     end
     return true, decoded
 end
 
 -- ── Vision cards ─────────────────────────────────────────────────────────────
---
--- Reviewing the spaced-repetition deck from Zeitgeist's Vision. The server owns all of it: what
--- is due, what a grade does to the schedule. This side only draws one card at a time and sends
--- the grade, and keeps NOTHING: a grade that fails to send leaves the card on screen, so a
--- grade is never queued behind the reader's back.
---
--- No animation, and no refresh of its own: UIManager's default refresh for a shown or closed
--- widget is what an e-ink screen wants here.
-
-local GRADES = {
-    { id = "forgot", label = _("Forgot") },
-    { id = "hard", label = _("Hard") },
-    { id = "good", label = _("Good") },
-    { id = "easy", label = _("Easy") },
-}
-
-local CARD_LIMIT = 50
-local CARD_FONT_SIZE = 30
-
--- urlEncode escapes one query value.
-local function urlEncode(v)
-    return (tostring(v):gsub("[^%w%-_%.~]", function(c) return string.format("%%%02X", string.byte(c)) end))
-end
-
--- visionFailed tells the reader what went wrong, in one place for all three calls.
-function ZmSync:visionFailed(what, res)
-    UIManager:show(InfoMessage:new{ text = T(_("%1: %2"), what, res or _("no reply")) })
-end
-
--- showVisionCards opens the category list: "All" first, then the tree, each row indented by
--- its depth and carrying how many cards are due under it.
-function ZmSync:showVisionCards()
-    if not self:isPaired() then
-        UIManager:show(InfoMessage:new{
-            text = _("Pair first. Use \"Pair this device…\" in this menu, then open Vision cards again.") })
-        return
-    end
-    local ok, res = self:get("/api/vision/tree", self:token())
-    if not ok then
-        self:visionFailed(_("Could not load the categories"), res)
-        return
-    end
-    local nodes = res.nodes or {}
-    if #nodes == 0 then
-        UIManager:show(InfoMessage:new{ text = _("No cards to review yet.") })
-        return
-    end
-
-    local Menu = require("ui/widget/menu")
-    local Screen = require("device").screen
-    local menu
-    local function row(label, at, name, due)
-        return {
-            text = T(_("%1 · %2 due"), label, tostring(due or 0)),
-            at = at, name = name,
-        }
-    end
-    local items = { row(_("All"), nil, _("All"), res.due) }
-    for _i, n in ipairs(nodes) do
-        items[#items + 1] = row(string.rep("    ", n.depth or 0) .. (n.name or ""), n.at, n.name, n.due)
-    end
-    menu = Menu:new{
-        title = _("Vision cards"),
-        item_table = items,
-        is_borderless = true,
-        is_popout = false,
-        covers_fullscreen = true,
-        width = Screen:getWidth(),
-        height = Screen:getHeight(),
-        -- Handled here rather than through each item's callback, so the behaviour does not
-        -- depend on how a given KOReader version dispatches a Menu tap.
-        onMenuSelect = function(_menu, item)
-            self:startVisionSession(menu, item.at, item.name)
-            return true
-        end,
-    }
-    UIManager:show(menu)
-end
-
--- startVisionSession loads the cards due at one category and shows the first. On failure, or
--- with nothing due, the category list stays where it is.
-function ZmSync:startVisionSession(menu, at, name)
-    local path = "/api/vision/due?limit=" .. CARD_LIMIT
-    if at and at ~= "" then path = path .. "&at=" .. urlEncode(at) end
-    local ok, res = self:get(path, self:token())
-    if not ok then
-        self:visionFailed(_("Could not load the cards"), res)
-        return
-    end
-    local cards = res.cards or {}
-    if #cards == 0 then
-        UIManager:show(InfoMessage:new{
-            text = T(_("Nothing due in %1."), name or _("All")) })
-        return
-    end
-    if menu then UIManager:close(menu) end
-    self:showVisionCard({ cards = cards, i = 1 })
-end
-
--- showVisionCard draws card number s.i, split the way the web review and the Android app split it.
--- A card with a prompt AND an answer shows the prompt alone, then "Show answer", then the answer.
--- Every other card is plain and is drawn whole, with its grade buttons at once: its words, the
--- person's note if there is one, and where it is from as a last line. That line (a Words card's
--- category and subcategory, a quote's book and chapter) is never behind "Show answer".
-function ZmSync:showVisionCard(s, revealed)
-    local TextViewer = require("ui/widget/textviewer")
-    local card = s.cards[s.i]
-    local has_back = (card.back or "") ~= ""
-    local text = card.front or card.text or ""
-    if (card.note or "") ~= "" then
-        text = text .. "\n\n" .. card.note
-    end
-    if revealed and has_back then
-        text = text .. "\n\n----------\n\n" .. card.back
-    end
-    if (card.from or "") ~= "" then
-        text = text .. "\n\n" .. card.from
-    end
-    local buttons
-    if has_back and not revealed then
-        buttons = {{
-            { text = _("Show answer"), callback = function() self:reopenVisionCard(s, true) end },
-        }}
-    else
-        local row = {}
-        for _i, g in ipairs(GRADES) do
-            row[#row + 1] = { text = g.label, callback = function() self:gradeVisionCard(s, g.id) end }
-        end
-        buttons = { row }
-    end
-
-    local viewer
-    viewer = TextViewer:new{
-        title = T(_("%1 of %2"), tostring(s.i), tostring(#s.cards)),
-        text = text,
-        -- Large type. Newer KOReaders take a TextViewer's size from its text_type's settings
-        -- (and overwrite a bare text_font_size in init), so the size is declared as a text_type
-        -- of our own: the reader can still change it from the viewer's menu, and KOReader
-        -- remembers it under this name. Older ones read text_font_size directly.
-        text_type = "vision_card",
-        text_types = { vision_card = { monospace_font = false, font_size = CARD_FONT_SIZE, justified = false } },
-        text_font_size = CARD_FONT_SIZE,
-        justified = false,
-        buttons_table = buttons,
-        -- Closing the viewer (its X, or Close) ends the session and goes back to the categories.
-        close_callback = function()
-            if s.viewer == viewer and not s.moving then
-                s.viewer = nil
-                self:showVisionCards()
-            end
-        end,
-    }
-    s.viewer = viewer
-    UIManager:show(viewer)
-end
-
--- reopenVisionCard swaps the shown card's viewer for a fresh one (the answer revealed), without
--- ending the session.
-function ZmSync:reopenVisionCard(s, revealed)
-    s.moving = true
-    if s.viewer then UIManager:close(s.viewer) end
-    s.moving = false
-    self:showVisionCard(s, revealed)
-end
-
--- gradeVisionCard sends the grade and, only once the server has stored it, moves on. On a
--- failure it says so and leaves the card, with its grade buttons, on screen.
-function ZmSync:gradeVisionCard(s, grade)
-    local card = s.cards[s.i]
-    local ok, res = self:post("/api/vision/grade", { id = card.id, grade = grade }, self:token())
-    if not ok then
-        self:visionFailed(_("The grade was not saved"), res)
-        return
-    end
-    s.moving = true
-    if s.viewer then UIManager:close(s.viewer) end
-    s.moving = false
-    s.viewer = nil
-    if s.i >= #s.cards then
-        self:showVisionCards()
-        UIManager:show(InfoMessage:new{ text = _("All done"), timeout = 4 })
-        return
-    end
-    s.i = s.i + 1
-    self:showVisionCard(s)
-end
+-- The review screens, the stored deck and the grade buffer live in zmsync_vision.lua.
+require("zmsync_vision")(ZmSync)
 
 -- A NETWORK-AWARE SYNC. An e-reader is offline most of the time, and that is the
 -- normal state rather than an error; the moment wifi comes up is the one moment a
@@ -1402,6 +1250,8 @@ end
 function ZmSync:onNetworkConnected()
     if self:isPaired() then
         self:syncNow(false, false, "automatic")
+        -- Grades given while offline go now, in the order they were given.
+        self:flushGrades()
     end
 end
 
