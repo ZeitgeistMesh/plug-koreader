@@ -1334,6 +1334,12 @@ function ZmSync:showVisionCard(s, revealed)
     viewer = TextViewer:new{
         title = T(_("%1 of %2"), tostring(s.i), tostring(#s.cards)),
         text = text,
+        -- Large type. Newer KOReaders take a TextViewer's size from its text_type's settings
+        -- (and overwrite a bare text_font_size in init), so the size is declared as a text_type
+        -- of our own: the reader can still change it from the viewer's menu, and KOReader
+        -- remembers it under this name. Older ones read text_font_size directly.
+        text_type = "vision_card",
+        text_types = { vision_card = { monospace_font = false, font_size = CARD_FONT_SIZE, justified = false } },
         text_font_size = CARD_FONT_SIZE,
         justified = false,
         buttons_table = buttons,
