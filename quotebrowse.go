@@ -99,7 +99,7 @@ func (a *app) quoteView() quotebrowser.Config {
 		SearchPlaceholder: "Search your highlights…",
 		EmptyTitle:        "No quotes yet",
 		EmptyText: "Highlights are read from each book's sidecar on the device. Sync from ☰ → Tools → " +
-			"Zeitgeist reading sync → Sync now and they will appear here.",
+			"Zeitgeist → Sync now and they will appear here.",
 	}
 }
 

@@ -66,7 +66,8 @@ type treeReply struct {
 }
 
 // card is one card as the device draws it: the front first, the back on request. A card with
-// no back has nothing to reveal and goes straight to the grade buttons.
+// no back (a plain card, such as a Words card) has nothing to reveal and goes straight to the
+// grade buttons.
 type card struct {
 	ID    string `json:"id"`
 	Front string `json:"front"`
@@ -74,6 +75,10 @@ type card struct {
 	Text  string `json:"text"`
 	Kind  string `json:"kind"`
 	Shape string `json:"shape,omitempty"`
+	// From is where the card is from, drawn as a small line on the front; it is never the answer.
+	From string `json:"from,omitempty"`
+	// Note is the person's own note on a plain card, drawn under its words.
+	Note string `json:"note,omitempty"`
 }
 
 type dueReply struct {
@@ -241,38 +246,45 @@ type dueItem struct {
 	Shape       string `json:"shape"`
 }
 
-// card makes the device's card. A prompt/answer card keeps its own front and back. A plain card
-// (a quote) shows its words first and, on request, where they are from; a plain card with no
-// source has no back.
+// card makes the device's card, split the way the web review and the Android app split it.
+//
+// Both draw a card with BOTH a prompt and an answer (vision's Front and Back, quotebrowser's Shaped)
+// as the prompt alone, then "Show answer", then the answer. Every other card is plain, and is drawn
+// whole: its words, its note, and where it is from as a muted line under them, with the grades at
+// once. A Words card from an Obsidian note is a plain card (the word and its definition are one card's
+// text), so it has no answer to reveal; its category and subcategory are the source line, and that
+// line is never the answer. So a card here has a Back only when vision gave it one.
 func (it dueItem) card() (card, bool) {
 	if strings.TrimSpace(it.Ref) == "" {
 		return card{}, false
 	}
-	c := card{ID: it.Ref, Text: strings.TrimSpace(it.Text), Shape: it.Shape, Kind: firstNonEmptyStr(it.SourceLabel, it.Source)}
-	if front := strings.TrimSpace(it.Front); front != "" {
-		c.Front, c.Back = front, strings.TrimSpace(it.Back)
+	c := card{ID: it.Ref, Text: strings.TrimSpace(it.Text), Shape: it.Shape, Kind: firstNonEmptyStr(it.SourceLabel, it.Source),
+		From: it.sourceLine()}
+	front, back := strings.TrimSpace(it.Front), strings.TrimSpace(it.Back)
+	if front != "" && back != "" {
+		c.Front, c.Back = front, back
 		return c, true
 	}
-	c.Front = c.Text
+	c.Front, c.Note = c.Text, strings.TrimSpace(it.Note)
+	if c.Note == c.Text {
+		c.Note = ""
+	}
+	return c, c.Front != ""
+}
+
+// sourceLine is where a card is from, as the muted line under its words: book, chapter and author
+// (for an Obsidian card, its category and subcategory), then the page.
+func (it dueItem) sourceLine() string {
 	var parts []string
 	for _, p := range []string{it.From, it.Chapter, it.Author} {
 		if p = strings.TrimSpace(p); p != "" {
 			parts = append(parts, p)
 		}
 	}
-	back := strings.Join(parts, " · ")
 	if it.Page > 0 {
-		back = strings.TrimSpace(back + " · page " + strconv.Itoa(it.Page))
-		back = strings.TrimPrefix(back, "· ")
+		parts = append(parts, "page "+strconv.Itoa(it.Page))
 	}
-	if note := strings.TrimSpace(it.Note); note != "" {
-		if back != "" {
-			back += "\n\n"
-		}
-		back += note
-	}
-	c.Back = back
-	return c, c.Front != ""
+	return strings.Join(parts, " · ")
 }
 
 func firstNonEmptyStr(vs ...string) string {

@@ -67,7 +67,7 @@ func (a *app) serveReading(w http.ResponseWriter, r *http.Request) {
 
 	if idx.TotalRead == 0 {
 		fmt.Fprint(w, `<div class="card"><h3>Nothing here yet</h3>`)
-		fmt.Fprint(w, `<p class="muted">No reading has arrived. Pair a reader on the <a href="/pair">Devices</a> page, then sync it from <strong>☰ → Tools → Zeitgeist reading sync</strong>.</p></div>`)
+		fmt.Fprint(w, `<p class="muted">No reading has arrived. Pair a reader on the <a href="/pair">Devices</a> page, then sync it from <strong>☰ → Tools → Zeitgeist</strong>.</p></div>`)
 		p.End(w)
 		return
 	}

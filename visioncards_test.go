@@ -72,10 +72,14 @@ func newReviewVision() *reviewVision {
 			}},
 			map[string]any{"label": "Responses", "at": "Responses", "count": 1, "due": 1, "children": []any{}},
 		}},
-		due: map[string]any{"due": 2, "low": 0, "items": []any{
+		due: map[string]any{"due": 3, "low": 0, "items": []any{
 			map[string]any{"ref": "vq:1", "text": "The words themselves.", "from": "A Book", "chapter": "Chapter 2", "author": "An Author", "page": 41,
 				"source": "koreader", "source_label": "Reader quotes"},
 			map[string]any{"ref": "vq:2", "text": "ignored for a prompt card", "front": "What is the cue?", "back": "The answer.", "shape": "qa", "source": "responses"},
+			// A Words card from an Obsidian note, in the shape vision gives it: one plain card whose text holds the
+			// word and its definition, no front/back, and the note's category and subcategory as book and chapter.
+			map[string]any{"ref": "obsidian:w1", "text": "tessera\na small tile used in a mosaic", "from": "Words", "chapter": "Mosaics",
+				"read_only": "SR/Categories/Words/Mosaics.md", "source": "obsidian", "source_label": "Obsidian Cards"},
 			map[string]any{"text": "no ref, so no card"},
 		}},
 		grade: map[string]any{"ref": "vq:1", "due_on": "2026-12-20", "reps": 2},
@@ -212,15 +216,22 @@ func TestVisionDueForwardsAtAndShapesCards(t *testing.T) {
 		t.Errorf("vision call = %s %v, want due with at=\"Reader quotes/A Book\" limit=5", c.capability, c.args)
 	}
 	got := decode[dueReply](t, rec)
-	if len(got.Cards) != 2 || got.Due != 2 {
-		t.Fatalf("cards = %+v due=%d, want 2 cards and due 2", got.Cards, got.Due)
+	if len(got.Cards) != 3 || got.Due != 3 {
+		t.Fatalf("cards = %+v due=%d, want 3 cards and due 3", got.Cards, got.Due)
 	}
-	plain, prompt := got.Cards[0], got.Cards[1]
-	if plain.ID != "vq:1" || plain.Front != "The words themselves." || plain.Back != "A Book · Chapter 2 · An Author · page 41" || plain.Kind != "Reader quotes" {
+	plain, prompt, words := got.Cards[0], got.Cards[1], got.Cards[2]
+	// A plain card is its words, whole; where it is from is the source line, never an answer to reveal.
+	if plain.ID != "vq:1" || plain.Front != "The words themselves." || plain.Back != "" || plain.From != "A Book · Chapter 2 · An Author · page 41" || plain.Kind != "Reader quotes" {
 		t.Errorf("plain card = %+v", plain)
 	}
 	if prompt.ID != "vq:2" || prompt.Front != "What is the cue?" || prompt.Back != "The answer." || prompt.Shape != "qa" {
 		t.Errorf("prompt card = %+v", prompt)
+	}
+	// A Words card: the word AND the definition are the front, nothing is hidden behind Show answer, and the
+	// category path is only the source line.
+	if words.ID != "obsidian:w1" || words.Front != "tessera\na small tile used in a mosaic" || words.Back != "" ||
+		words.From != "Words · Mosaics" || words.Kind != "Obsidian Cards" || words.Shape != "" {
+		t.Errorf("Words card = %+v", words)
 	}
 
 	// No `at`, no limit: the whole deck at the default size, and `at` is not sent at all.
@@ -306,5 +317,49 @@ func TestVisionPeerErrorsSurface(t *testing.T) {
 	a.vision = nil
 	if rec := visionRequest(t, a, a.serveVisionTree, http.MethodGet, "/api/vision/tree", token, ""); rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("no vision: %d, want 503", rec.Code)
+	}
+}
+
+// How a card is split, as the web review and the Android app split it: a card with BOTH a prompt and
+// an answer is prompt-then-answer; anything else is plain, drawn whole, and has no Back, whatever its
+// category path is. The path is never the answer (owner, 13 Dec: a Words card showed "Show answer",
+// and it revealed only its category and subcategory).
+func TestDueItemSplitFollowsWebAndAndroid(t *testing.T) {
+	cases := []struct {
+		name                           string
+		it                             dueItem
+		front, back, from, note, shape string
+		ok                             bool
+	}{
+		{"words card is plain, whole", dueItem{Ref: "obsidian:a", Text: "lintel\nthe beam over a door", From: "Words", Chapter: "Building"},
+			"lintel\nthe beam over a door", "", "Words · Building", "", "", true},
+		{"category alone, no subcategory", dueItem{Ref: "obsidian:b", Text: "tenon\nthe tongue of a joint", From: "Words"},
+			"tenon\nthe tongue of a joint", "", "Words", "", "", true},
+		{"no source at all", dueItem{Ref: "vq:c", Text: "just words"}, "just words", "", "", "", "", true},
+		{"prompt and answer", dueItem{Ref: "obsidian:d", Text: "q → a", Front: "q?", Back: "a.", From: "Rules", Shape: "qa"},
+			"q?", "a.", "Rules", "", "qa", true},
+		{"a front with no back is plain: nothing to reveal", dueItem{Ref: "obsidian:e", Text: "whole text", Front: "half"},
+			"whole text", "", "", "", "", true},
+		{"a back with no front is plain", dueItem{Ref: "obsidian:f", Text: "whole text", Back: "half"},
+			"whole text", "", "", "", "", true},
+		{"the note rides under the words", dueItem{Ref: "vq:g", Text: "quoted", Note: "my note", From: "A Book", Page: 7},
+			"quoted", "", "A Book · page 7", "my note", "", true},
+		{"a note that repeats the words is dropped", dueItem{Ref: "vq:h", Text: "same", Note: "same"}, "same", "", "", "", "", true},
+		{"no ref is no card", dueItem{Text: "x"}, "", "", "", "", "", false},
+		{"no words is no card", dueItem{Ref: "vq:i", Text: "  "}, "", "", "", "", "", false},
+	}
+	for _, c := range cases {
+		got, ok := c.it.card()
+		if ok != c.ok {
+			t.Errorf("%s: ok = %v, want %v", c.name, ok, c.ok)
+			continue
+		}
+		if !ok {
+			continue
+		}
+		if got.Front != c.front || got.Back != c.back || got.From != c.from || got.Note != c.note || got.Shape != c.shape {
+			t.Errorf("%s: card = front %q back %q from %q note %q shape %q; want %q %q %q %q %q",
+				c.name, got.Front, got.Back, got.From, got.Note, got.Shape, c.front, c.back, c.from, c.note, c.shape)
+		}
 	}
 }

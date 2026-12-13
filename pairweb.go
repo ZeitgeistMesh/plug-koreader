@@ -91,7 +91,7 @@ func (a *app) servePair(w http.ResponseWriter, r *http.Request) {
 		// comes off the shared scale, so only the typography is local.
 		fmt.Fprintf(w, `<p style="font-family:var(--font-mono,ui-monospace,monospace);font-size:2.2rem;letter-spacing:.35rem;margin:var(--sp-1,.25rem) 0">%s</p>`,
 			html.EscapeString(minted[:3]+" "+minted[3:]))
-		fmt.Fprint(w, `<p class="muted">Valid for fifteen minutes, and it can be used once. On the reader: <strong>☰ → Tools → Zeitgeist reading sync → Pair this device…</strong></p>`)
+		fmt.Fprint(w, `<p class="muted">Valid for fifteen minutes, and it can be used once. On the reader: <strong>☰ → Tools → Zeitgeist → Pair this device…</strong></p>`)
 		fmt.Fprintf(w, `<p class="muted">No plugin yet? <a href="/addon">Install it first</a>.</p></div>`)
 	}
 

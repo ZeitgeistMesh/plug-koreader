@@ -156,9 +156,9 @@ func (a *app) serveAddon(w http.ResponseWriter, r *http.Request) {
 
 	fmt.Fprint(w, `<div class="card"><h3>2. Pair it</h3>`)
 	fmt.Fprint(w, `<ol><li>On this screen, open <a href="/pair">Pair a device</a> and note the six-character code.</li>`)
-	fmt.Fprint(w, `<li>On the reader: <strong>☰ → Tools → Zeitgeist reading sync → Pair this device…</strong></li>`)
+	fmt.Fprint(w, `<li>On the reader: <strong>☰ → Tools → Zeitgeist → Pair this device…</strong></li>`)
 	fmt.Fprint(w, `<li>Type the code. It is valid for fifteen minutes and can be used once.</li></ol>`)
-	fmt.Fprintf(w, `<p class="muted">The reader will sync straight away, and again whenever it connects to wifi. You can force one from the same menu with <strong>Sync now</strong>.</p></div>`)
+	fmt.Fprintf(w, `<p class="muted">The reader will sync straight away, and again whenever it connects to wifi. You can force one from the same menu with <strong>Sync now</strong>. The same menu has <strong>Vision cards</strong>, to review the cards due today on the reader.</p></div>`)
 
 	fmt.Fprint(w, `<div class="card"><h3>What it sends</h3>`)
 	fmt.Fprint(w, `<p class="muted">KOReader's own reading statistics: which book, which page, when you started and for how long. It opens that database <strong>read-only</strong> and never writes to it.</p>`)

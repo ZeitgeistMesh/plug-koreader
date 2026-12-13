@@ -78,7 +78,7 @@ end
 
 function ZmSync:addToMainMenu(menu_items)
     menu_items.zmsync = {
-        text = _("Zeitgeist reading sync"),
+        text = _("Zeitgeist"),
         sorting_hint = "tools",
         sub_item_table = {
             {
@@ -1308,26 +1308,36 @@ function ZmSync:startVisionSession(menu, at, name)
     self:showVisionCard({ cards = cards, i = 1 })
 end
 
--- showVisionCard draws card number s.i: the front first. A card with a back shows "Show answer";
--- one without goes straight to the grade buttons.
+-- showVisionCard draws card number s.i, split the way the web review and the Android app split it.
+-- A card with a prompt AND an answer shows the prompt alone, then "Show answer", then the answer.
+-- Every other card is plain and is drawn whole, with its grade buttons at once: its words, the
+-- person's note if there is one, and where it is from as a last line. That line (a Words card's
+-- category and subcategory, a quote's book and chapter) is never behind "Show answer".
 function ZmSync:showVisionCard(s, revealed)
     local TextViewer = require("ui/widget/textviewer")
     local card = s.cards[s.i]
+    local has_back = (card.back or "") ~= ""
     local text = card.front or card.text or ""
+    if (card.note or "") ~= "" then
+        text = text .. "\n\n" .. card.note
+    end
+    if revealed and has_back then
+        text = text .. "\n\n----------\n\n" .. card.back
+    end
+    if (card.from or "") ~= "" then
+        text = text .. "\n\n" .. card.from
+    end
     local buttons
-    if revealed or (card.back or "") == "" then
-        if (card.back or "") ~= "" then
-            text = text .. "\n\n----------\n\n" .. card.back
-        end
+    if has_back and not revealed then
+        buttons = {{
+            { text = _("Show answer"), callback = function() self:reopenVisionCard(s, true) end },
+        }}
+    else
         local row = {}
         for _i, g in ipairs(GRADES) do
             row[#row + 1] = { text = g.label, callback = function() self:gradeVisionCard(s, g.id) end }
         end
         buttons = { row }
-    else
-        buttons = {{
-            { text = _("Show answer"), callback = function() self:reopenVisionCard(s, true) end },
-        }}
     end
 
     local viewer
