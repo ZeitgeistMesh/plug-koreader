@@ -67,10 +67,10 @@ func (f *reviewVision) count() int {
 func newReviewVision() *reviewVision {
 	return &reviewVision{
 		tree: map[string]any{"count": 5, "due": 3, "nodes": []any{
-			map[string]any{"label": "Reader quotes", "at": "Reader quotes", "count": 4, "due": 2, "children": []any{
-				map[string]any{"label": "A Book", "at": "Reader quotes/A Book", "count": 4, "due": 2, "children": []any{}},
+			map[string]any{"label": "Reader quotes", "path": []any{"Reader quotes"}, "at": "Reader quotes", "count": 4, "due": 2, "children": []any{
+				map[string]any{"label": "A Book", "path": []any{"Reader quotes", "A Book"}, "at": "Reader quotes/A Book", "count": 4, "due": 2, "children": []any{}},
 			}},
-			map[string]any{"label": "Responses", "at": "Responses", "count": 1, "due": 1, "children": []any{}},
+			map[string]any{"label": "Responses", "path": []any{"Responses"}, "at": "Responses", "count": 1, "due": 1, "children": []any{}},
 		}},
 		due: map[string]any{"due": 3, "low": 0, "items": []any{
 			map[string]any{"ref": "vq:1", "text": "The words themselves.", "from": "A Book", "chapter": "Chapter 2", "author": "An Author", "page": 41,
@@ -178,16 +178,17 @@ func TestVisionTreeIsFlatRowsWithDepthAndDue(t *testing.T) {
 	}
 	got := decode[treeReply](t, rec)
 	want := []treeRow{
-		{At: "Reader quotes", Name: "Reader quotes", Depth: 0, Due: 2, Count: 4},
-		{At: "Reader quotes/A Book", Name: "A Book", Depth: 1, Due: 2, Count: 4},
-		{At: "Responses", Name: "Responses", Depth: 0, Due: 1, Count: 1},
+		{At: "Reader quotes", Name: "Reader quotes", Path: []string{"Reader quotes"}, Depth: 0, Due: 2, Count: 4},
+		{At: "Reader quotes/A Book", Name: "A Book", Path: []string{"Reader quotes", "A Book"}, Depth: 1, Due: 2, Count: 4},
+		{At: "Responses", Name: "Responses", Path: []string{"Responses"}, Depth: 0, Due: 1, Count: 1},
 	}
 	if len(got.Nodes) != len(want) {
 		t.Fatalf("nodes = %+v, want %+v", got.Nodes, want)
 	}
 	for i := range want {
-		if got.Nodes[i] != want[i] {
-			t.Errorf("row %d = %+v, want %+v", i, got.Nodes[i], want[i])
+		g, w := got.Nodes[i], want[i]
+		if g.At != w.At || g.Name != w.Name || g.Depth != w.Depth || g.Due != w.Due || g.Count != w.Count || strings.Join(g.Path, "/") != strings.Join(w.Path, "/") {
+			t.Errorf("row %d = %+v, want %+v", i, g, w)
 		}
 	}
 	if !got.OK || got.Due != 3 || got.Count != 5 {
@@ -360,6 +361,112 @@ func TestDueItemSplitFollowsWebAndAndroid(t *testing.T) {
 		if got.Front != c.front || got.Back != c.back || got.From != c.from || got.Note != c.note || got.Shape != c.shape {
 			t.Errorf("%s: card = front %q back %q from %q note %q shape %q; want %q %q %q %q %q",
 				c.name, got.Front, got.Back, got.From, got.Note, got.Shape, c.front, c.back, c.from, c.note, c.shape)
+		}
+	}
+}
+
+// The device keeps the days ahead: `through` reaches vision as given, a day that is not a day is
+// refused, and each card carries vision's due_on and the path the tree draws it at, so a stored
+// deck can be narrowed to a category with no network.
+func TestVisionDueForwardsThroughAndCarriesDueOnAndPath(t *testing.T) {
+	a := testApp()
+	fv := newReviewVision()
+	fv.due = map[string]any{"due": 1, "low": 0, "today": "2026-12-13", "items": []any{
+		map[string]any{"ref": "obsidian:w1", "text": "tessera\na small tile", "from": "Words", "chapter": "Mosaics", "due_on": "2026-12-15",
+			"source": "obsidian", "source_label": "Obsidian Cards"},
+		map[string]any{"ref": "koreader:q1", "text": "quoted", "from": "A Book", "chapter": "Ch 2", "due_on": "2026-12-13",
+			"source": "koreader", "source_label": "Reader Quotes"},
+		map[string]any{"ref": "vq:t1", "text": "typed", "from": "", "due_on": ""},
+		map[string]any{"ref": "vq:t2", "text": "typed with a book", "from": "Some Book"},
+	}}
+	a.vision = fv
+	_, token, _ := pairedDevice(t, a)
+
+	rec := visionRequest(t, a, a.serveVisionDue, http.MethodGet, "/api/vision/due?through=2026-12-20&limit=400", token, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	if c := fv.last(); c.args["through"] != "2026-12-20" || c.args["limit"] != 400 {
+		t.Errorf("vision args = %v, want through=2026-12-20 limit=400", c.args)
+	}
+	got := decode[dueReply](t, rec)
+	if got.Today != "2026-12-13" || len(got.Cards) != 4 {
+		t.Fatalf("today=%q cards=%d, want 2026-12-13 and 4", got.Today, len(got.Cards))
+	}
+	wantPath := []string{
+		"Obsidian Cards/Words/Mosaics", // an Obsidian card's subcategory is a level of its own
+		"Reader Quotes/A Book",         // any other kind stops at the book
+		"Typed quotes",                 // a typed quote with no book
+		"Typed quotes/Some Book",
+	}
+	wantDue := []string{"2026-12-15", "2026-12-13", "", ""}
+	for i, c := range got.Cards {
+		if strings.Join(c.Path, "/") != wantPath[i] || c.DueOn != wantDue[i] {
+			t.Errorf("card %d: path %q due_on %q, want %q %q", i, strings.Join(c.Path, "/"), c.DueOn, wantPath[i], wantDue[i])
+		}
+	}
+
+	before := fv.count()
+	for _, q := range []string{"through=tomorrow", "through=2026-13-40", "through=2026-12-20T10:00:00Z"} {
+		if rec := visionRequest(t, a, a.serveVisionDue, http.MethodGet, "/api/vision/due?"+q, token, ""); rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d, want 400", q, rec.Code)
+		}
+	}
+	if fv.count() != before {
+		t.Errorf("a bad through reached vision")
+	}
+	// No through: the argument is not sent at all.
+	visionRequest(t, a, a.serveVisionDue, http.MethodGet, "/api/vision/due", token, "")
+	if _, has := fv.last().args["through"]; has {
+		t.Errorf("through was sent with none asked for: %v", fv.last().args)
+	}
+}
+
+// A buffered grade carries the time it was given. reviewed_at reaches vision as sent, a value that
+// is not a time with an offset is refused before vision is asked, and without one nothing is sent.
+// Vision's duplicate and stale answers come back to the device, which counts both as delivered.
+func TestVisionGradeForwardsReviewedAtAndReportsDuplicateAndStale(t *testing.T) {
+	a := testApp()
+	fv := newReviewVision()
+	a.vision = fv
+	_, token, _ := pairedDevice(t, a)
+
+	const at = "2026-12-10T21:04:05+01:00"
+	rec := visionRequest(t, a, a.serveVisionGrade, http.MethodPost, "/api/vision/grade", token, `{"id":"vq:1","grade":"easy","reviewed_at":"`+at+`"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	if c := fv.last(); c.args["reviewed_at"] != at || c.args["ref"] != "vq:1" || c.args["grade"] != "easy" {
+		t.Errorf("vision args = %v, want ref vq:1 easy reviewed_at %s", c.args, at)
+	}
+	if g := decode[gradeReply](t, rec); g.Duplicate || g.Stale {
+		t.Errorf("a plain grade reported %+v", g)
+	}
+
+	visionRequest(t, a, a.serveVisionGrade, http.MethodPost, "/api/vision/grade", token, `{"id":"vq:1","grade":"easy"}`)
+	if _, has := fv.last().args["reviewed_at"]; has {
+		t.Errorf("reviewed_at was sent with none given: %v", fv.last().args)
+	}
+
+	before := fv.count()
+	for _, bad := range []string{"yesterday", "2026-12-10", "2026-12-10 21:04:05", "2026-12-10T21:04:05"} {
+		if rec := visionRequest(t, a, a.serveVisionGrade, http.MethodPost, "/api/vision/grade", token, `{"id":"vq:1","grade":"easy","reviewed_at":"`+bad+`"}`); rec.Code != http.StatusBadRequest {
+			t.Errorf("reviewed_at %q: %d, want 400", bad, rec.Code)
+		}
+	}
+	if fv.count() != before {
+		t.Errorf("a bad reviewed_at reached vision")
+	}
+
+	for name, want := range map[string]gradeReply{
+		"duplicate": {Duplicate: true},
+		"stale":     {Stale: true},
+	} {
+		fv.grade = map[string]any{"ref": "vq:1", "due_on": "2026-12-20", name: true}
+		rec := visionRequest(t, a, a.serveVisionGrade, http.MethodPost, "/api/vision/grade", token, `{"id":"vq:1","grade":"good","reviewed_at":"`+at+`"}`)
+		got := decode[gradeReply](t, rec)
+		if rec.Code != http.StatusOK || !got.OK || got.Duplicate != want.Duplicate || got.Stale != want.Stale {
+			t.Errorf("%s: %d %+v, want ok with duplicate=%v stale=%v", name, rec.Code, got, want.Duplicate, want.Stale)
 		}
 	}
 }

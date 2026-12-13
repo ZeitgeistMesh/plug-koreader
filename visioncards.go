@@ -9,9 +9,15 @@ package main
 // vision's own rules — what is due, what is Out of the queue, how a grade moves the schedule —
 // are the only rules. This plug keeps nothing: no deck, no queued grade.
 //
-//	GET  /api/vision/tree                 → vision.review.tree, flattened to rows the device can list
-//	GET  /api/vision/due?at=&limit=       → vision.review.due, as cards with a front and a back
-//	POST /api/vision/grade {id, grade}    → vision.review.grade
+//	GET  /api/vision/tree                      → vision.review.tree, flattened to rows the device can list
+//	GET  /api/vision/due?at=&limit=&through=   → vision.review.due, as cards with a front and a back
+//	POST /api/vision/grade {id, grade, reviewed_at} → vision.review.grade
+//
+// The device keeps a deck (the cards due through a day some days ahead) and a buffer of grades,
+// so it can review with no network and report the grades, each stamped with when it was given,
+// when it next connects. `through` and `reviewed_at` are how it asks vision for that deck and
+// tells vision which day a late grade belongs to; `duplicate` and `stale` are vision's answers
+// to a grade it already holds or one a later review has overtaken. Both mean "delivered".
 //
 // A peer error is a JSON error with a non-200 status, never an empty list: a deck that failed to
 // load must not read as "nothing due".
@@ -33,10 +39,10 @@ const (
 
 	// visionCallTimeout bounds one call to vision; the device is waiting on it.
 	visionCallTimeout = 10 * time.Second
-	// dueDefaultLimit and dueMaxLimit bound a deck: an e-reader draws one card at a time and
-	// holds the list in memory.
+	// dueDefaultLimit and dueMaxLimit bound a deck: an e-reader holds the list in memory. The cap
+	// is higher than a day's reviewing needs because the device also asks for the days ahead.
 	dueDefaultLimit = 30
-	dueMaxLimit     = 200
+	dueMaxLimit     = 500
 )
 
 // reviewGrades are vision.review.grade's four answers, the set and order the phone and the web offer.
@@ -51,11 +57,12 @@ type visionReply struct {
 
 // treeRow is one category as a row of the device's list, in display order.
 type treeRow struct {
-	At    string `json:"at"`
-	Name  string `json:"name"`
-	Depth int    `json:"depth"`
-	Due   int    `json:"due"`
-	Count int    `json:"count"`
+	At    string   `json:"at"`
+	Name  string   `json:"name"`
+	Path  []string `json:"path"`
+	Depth int      `json:"depth"`
+	Due   int      `json:"due"`
+	Count int      `json:"count"`
 }
 
 type treeReply struct {
@@ -79,6 +86,12 @@ type card struct {
 	From string `json:"from,omitempty"`
 	// Note is the person's own note on a plain card, drawn under its words.
 	Note string `json:"note,omitempty"`
+	// DueOn is when vision next has the card due (YYYY-MM-DD; empty for a card never reviewed, which is
+	// due now). The device keeps the days ahead and shows only what is due by ITS today when offline.
+	DueOn string `json:"due_on,omitempty"`
+	// Path is where the card sits in the category tree (kind, book or category, subcategory), the same
+	// names the tree rows carry, so the device can narrow a stored deck to a category with no network.
+	Path []string `json:"path"`
 }
 
 type dueReply struct {
@@ -86,17 +99,27 @@ type dueReply struct {
 	Cards []card `json:"cards"`
 	Due   int    `json:"due"`
 	Low   int    `json:"low"`
+	// Today is the day vision counts due against, in the person's own timezone.
+	Today string `json:"today,omitempty"`
 }
 
 type gradeRequest struct {
 	ID    string `json:"id"`
 	Ref   string `json:"ref"`
 	Grade string `json:"grade"`
+	// ReviewedAt is when the person gave the grade, as the device's clock read it, with its UTC
+	// offset (RFC 3339). Empty means now. Vision files the review under that day.
+	ReviewedAt string `json:"reviewed_at"`
 }
 
 type gradeReply struct {
 	visionReply
 	DueOn string `json:"due_on,omitempty"`
+	// Duplicate: vision already holds this very grade (a resend). Stale: a later review of the
+	// card has overtaken it, so it was filed in the history but did not move the schedule.
+	// Either way the grade is delivered, and the device may drop it.
+	Duplicate bool `json:"duplicate,omitempty"`
+	Stale     bool `json:"stale,omitempty"`
 }
 
 // visionCaller authenticates a device request and names the person to call vision as. It
@@ -172,7 +195,7 @@ func (a *app) serveVisionTree(w http.ResponseWriter, r *http.Request) {
 			if name == "" {
 				name = "(untitled)"
 			}
-			out.Nodes = append(out.Nodes, treeRow{At: n.At, Name: name, Depth: depth, Due: n.Due, Count: n.Count})
+			out.Nodes = append(out.Nodes, treeRow{At: n.At, Name: name, Path: n.Path, Depth: depth, Due: n.Due, Count: n.Count})
 			walk(n.Children, depth+1)
 		}
 	}
@@ -183,6 +206,7 @@ func (a *app) serveVisionTree(w http.ResponseWriter, r *http.Request) {
 // treeNodeIn is a node of vision.review.tree's answer.
 type treeNodeIn struct {
 	Label    string       `json:"label"`
+	Path     []string     `json:"path"`
 	At       string       `json:"at"`
 	Count    int          `json:"count"`
 	Due      int          `json:"due"`
@@ -208,6 +232,13 @@ func (a *app) serveVisionDue(w http.ResponseWriter, r *http.Request) {
 	if at := strings.TrimSpace(r.URL.Query().Get("at")); at != "" {
 		args["at"] = at
 	}
+	if through := strings.TrimSpace(r.URL.Query().Get("through")); through != "" {
+		if _, err := time.Parse("2006-01-02", through); err != nil {
+			writeJSON(w, http.StatusBadRequest, visionReply{Message: "through must be a day, YYYY-MM-DD"})
+			return
+		}
+		args["through"] = through
+	}
 	meta, ok := a.callVision(w, r, caller, capVisionReviewDue, args)
 	if !ok {
 		return
@@ -216,12 +247,13 @@ func (a *app) serveVisionDue(w http.ResponseWriter, r *http.Request) {
 		Items []dueItem `json:"items"`
 		Due   int       `json:"due"`
 		Low   int       `json:"low"`
+		Today string    `json:"today"`
 	}
 	if err := reshape(meta, &due); err != nil {
 		writeJSON(w, http.StatusBadGateway, visionReply{Message: "Vision's cards could not be read"})
 		return
 	}
-	out := dueReply{visionReply: visionReply{OK: true}, Cards: []card{}, Due: due.Due, Low: due.Low}
+	out := dueReply{visionReply: visionReply{OK: true}, Cards: []card{}, Due: due.Due, Low: due.Low, Today: due.Today}
 	for _, it := range due.Items {
 		if c, ok := it.card(); ok {
 			out.Cards = append(out.Cards, c)
@@ -244,6 +276,7 @@ type dueItem struct {
 	Front       string `json:"front"`
 	Back        string `json:"back"`
 	Shape       string `json:"shape"`
+	DueOn       string `json:"due_on"`
 }
 
 // card makes the device's card, split the way the web review and the Android app split it.
@@ -259,7 +292,7 @@ func (it dueItem) card() (card, bool) {
 		return card{}, false
 	}
 	c := card{ID: it.Ref, Text: strings.TrimSpace(it.Text), Shape: it.Shape, Kind: firstNonEmptyStr(it.SourceLabel, it.Source),
-		From: it.sourceLine()}
+		From: it.sourceLine(), DueOn: strings.TrimSpace(it.DueOn), Path: it.treePath()}
 	front, back := strings.TrimSpace(it.Front), strings.TrimSpace(it.Back)
 	if front != "" && back != "" {
 		c.Front, c.Back = front, back
@@ -270,6 +303,26 @@ func (it dueItem) card() (card, bool) {
 		c.Note = ""
 	}
 	return c, c.Front != ""
+}
+
+// treePath is where the card sits in vision's category tree, rebuilt from the same fields vision's
+// memoryTreePath reads: the kind of card (its source label, "Typed quotes" for a typed quote), then
+// the book or Obsidian category, then, for an Obsidian note, its subcategory.
+func (it dueItem) treePath() []string {
+	top := strings.TrimSpace(it.SourceLabel)
+	if top == "" {
+		top = "Typed quotes"
+	}
+	path := []string{top}
+	if book := strings.TrimSpace(it.From); book != "" {
+		path = append(path, book)
+		if it.Source == "obsidian" {
+			if sub := strings.TrimSpace(it.Chapter); sub != "" {
+				path = append(path, sub)
+			}
+		}
+	}
+	return path
 }
 
 // sourceLine is where a card is from, as the muted line under its words: book, chapter and author
@@ -322,12 +375,22 @@ func (a *app) serveVisionGrade(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, visionReply{Message: fmt.Sprintf("grade must be one of %s", strings.Join(reviewGrades, ", "))})
 		return
 	}
-	meta, ok := a.callVision(w, r, caller, capVisionReviewGrade, map[string]any{"ref": id, "grade": grade})
+	args := map[string]any{"ref": id, "grade": grade}
+	if at := strings.TrimSpace(req.ReviewedAt); at != "" {
+		if _, err := time.Parse(time.RFC3339, at); err != nil {
+			writeJSON(w, http.StatusBadRequest, visionReply{Message: "reviewed_at must be a time with its UTC offset, like 2026-12-13T16:05:00+01:00"})
+			return
+		}
+		args["reviewed_at"] = at
+	}
+	meta, ok := a.callVision(w, r, caller, capVisionReviewGrade, args)
 	if !ok {
 		return
 	}
 	dueOn, _ := meta["due_on"].(string)
-	writeJSON(w, http.StatusOK, gradeReply{visionReply: visionReply{OK: true}, DueOn: dueOn})
+	dup, _ := meta["duplicate"].(bool)
+	stale, _ := meta["stale"].(bool)
+	writeJSON(w, http.StatusOK, gradeReply{visionReply: visionReply{OK: true}, DueOn: dueOn, Duplicate: dup, Stale: stale})
 }
 
 // reshape copies a peer's answer into a typed value through its JSON form, so a fake that
