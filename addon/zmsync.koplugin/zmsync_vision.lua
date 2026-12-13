@@ -45,6 +45,7 @@ local TextWidget = require("ui/widget/textwidget")
 local TitleBar = require("ui/widget/titlebar")
 local UIManager = require("ui/uimanager")
 local VerticalGroup = require("ui/widget/verticalgroup")
+local VerticalSpan = require("ui/widget/verticalspan")
 local DataStorage = require("datastorage")
 local _ = require("gettext")
 local T = require("ffi/util").template
@@ -424,13 +425,32 @@ function ZmSync:startVisionSession(menu, item)
     self:showVisionScreen(s)
 end
 
+-- plain strips simple markdown emphasis from card text and keeps the words: **x**, __x__, *x*, _x_,
+-- `x`, and the "# " of a heading. An underscore or asterisk inside a word, or a lone "*" with spaces
+-- round it (a sum, a list bullet), is left alone.
+local function plain(text)
+    local s = "\n" .. tostring(text or "") .. "\n"
+    s = s:gsub("\n#+[ \t]+", "\n")
+    s = s:gsub("%*%*([^%s][^\n]-)%*%*", "%1")
+    s = s:gsub("([^%w_])__([^%s_][^\n]-)__([^%w_])", "%1%2%3")
+    s = s:gsub("([^%w_])__([^%s_][^\n]-)__([^%w_])", "%1%2%3")
+    for _i = 1, 2 do -- twice: neighbouring matches share the character between them
+        s = s:gsub("([^%w_%*])%*([^%s%*][^%*\n]-)%*([^%w_%*])", "%1%2%3")
+        s = s:gsub("([^%w_])_([^%s_][^_\n]-)_([^%w_])", "%1%2%3")
+    end
+    s = s:gsub("`([^`\n]+)`", "%1")
+    return (s:sub(2, -2))
+end
+-- plainText is exposed for the test suite.
+function ZmSync:plainText(text) return plain(text) end
+
 -- cardText is what a block shows. A card with a prompt and an answer shows the prompt alone until
--- "Show answer"; any other card is drawn whole. Where it is from is a last line, never the answer.
+-- "Show answer"; any other card is drawn whole. Where it is from is NOT part of it: it is a small,
+-- muted line under the words (block.from), and never the answer.
 local function cardText(card, revealed)
-    local text = card.front or card.text or ""
-    if (card.note or "") ~= "" then text = text .. "\n\n" .. card.note end
-    if revealed and (card.back or "") ~= "" then text = text .. "\n\n----------\n\n" .. card.back end
-    if (card.from or "") ~= "" then text = text .. "\n\n" .. card.from end
+    local text = plain(card.front or card.text or "")
+    if (card.note or "") ~= "" then text = text .. "\n\n" .. plain(card.note) end
+    if revealed and (card.back or "") ~= "" then text = text .. "\n\n----------\n\n" .. plain(card.back) end
     return text
 end
 
@@ -446,7 +466,7 @@ local function makeBlocks(s)
         local card = s.cards[i]
         blocks[#blocks + 1] = {
             card = card, has_back = (card.back or "") ~= "", revealed = false, graded = nil,
-            text = cardText(card, false),
+            text = cardText(card, false), from = card.from or "",
         }
     end
     return blocks
@@ -496,8 +516,17 @@ function VisionScreen:build()
     local group = VerticalGroup:new{ align = "left", self.titlebar }
     self.scrolls, self.button_tables = {}, {}
     for i, b in ipairs(self.blocks) do
+        -- The source line: about 60% of the card's type size, grey, one line under the words.
+        local from_w, from_h
+        if b.from ~= "" then
+            from_w = TextWidget:new{
+                text = b.from, face = Font:getFace("x_smallinfofont", math.max(14, math.floor(self.font_size * 0.6))),
+                max_width = W - 2 * pad, fgcolor = Blitbuffer.COLOR_DARK_GRAY,
+            }
+            from_h = from_w:getSize().h + Screen:scaleBySize(6)
+        end
         local scroll = ScrollTextWidget:new{
-            text = b.text, face = face, width = W - 2 * pad, height = text_h, dialog = self,
+            text = b.text, face = face, width = W - 2 * pad, height = text_h - (from_h or 0), dialog = self,
         }
         scroll:setTapScrollEnabled(false) -- a stray tap must not turn the page; swipe does
         self.scrolls[i] = scroll
@@ -526,7 +555,7 @@ function VisionScreen:build()
         group[#group + 1] = FrameContainer:new{
             bordersize = 0, margin = 0, padding = 0,
             padding_left = pad, padding_right = pad, padding_top = pad, padding_bottom = pad,
-            scroll,
+            from_w and VerticalGroup:new{ align = "left", scroll, VerticalSpan:new{ width = Screen:scaleBySize(6) }, from_w } or scroll,
         }
         group[#group + 1] = bottom
         if i < n then
