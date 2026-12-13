@@ -528,7 +528,13 @@ function VisionScreen:build()
         local scroll = ScrollTextWidget:new{
             text = b.text, face = face, width = W - 2 * pad, height = text_h - (from_h or 0), dialog = self,
         }
-        scroll:setTapScrollEnabled(false) -- a stray tap must not turn the page; swipe does
+        -- A stray tap must not turn the page; a swipe does. setTapScrollEnabled is newer than the
+        -- KOReader on some readers (v2026.03 has none), where the tap handler is simply replaced.
+        if scroll.setTapScrollEnabled then
+            scroll:setTapScrollEnabled(false)
+        else
+            scroll.onTapScrollText = function() return false end
+        end
         self.scrolls[i] = scroll
 
         local bottom
