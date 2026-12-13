@@ -98,6 +98,12 @@ function ZmSync:addToMainMenu(menu_items)
                 callback = function() self:syncNow(true) end,
             },
             {
+                -- Always enabled, so that an unpaired reader is told what to do rather than
+                -- shown a greyed-out row with no reason.
+                text = _("Vision cards"),
+                callback = function() self:showVisionCards() end,
+            },
+            {
                 -- THE ESCAPE HATCH FOR A CURSOR THAT IS AHEAD OF THE DATA.
                 --
                 -- The cursor only moves forward, which is what stops an empty or retried
@@ -1162,6 +1168,216 @@ function ZmSync:post(path, body, token)
         return false, decoded.message or T("HTTP %1", tostring(code))
     end
     return true, decoded
+end
+
+-- get fetches JSON and returns ok, decoded-or-message. It is post without a body, and it keeps
+-- post's two lessons: the token travels under both header names, and the sink form of
+-- http.request returns 1 FIRST, not the status (`1, code, headers, status` on success and
+-- `nil, err` on failure). A reply that is not a JSON object is a failure, never an empty list.
+function ZmSync:get(path, token)
+    local http = require("socket.http")
+    local ltn12 = require("ltn12")
+    local socketutil = require("socketutil")
+    local JSON = require("json")
+
+    local sink = {}
+    local headers = {}
+    if token then
+        headers["Authorization"] = "Bearer " .. token
+        headers["X-KOReader-Token"] = token
+    end
+
+    socketutil:set_timeout(10, 60)
+    local ok, r, code, _headers, status = pcall(function()
+        return http.request{
+            url = self:server() .. path, method = "GET", headers = headers,
+            sink = ltn12.sink.table(sink),
+        }
+    end)
+    socketutil:reset_timeout()
+
+    if not ok then return false, tostring(r) end
+    if r == nil then return false, tostring(code or "no reply") end
+    local decoded_ok, decoded = pcall(JSON.decode, table.concat(sink))
+    if not decoded_ok or type(decoded) ~= "table" then
+        return false, T("HTTP %1", tostring(code or status or "?"))
+    end
+    if type(code) == "number" and code >= 400 then
+        return false, decoded.message or T("HTTP %1", tostring(code))
+    end
+    return true, decoded
+end
+
+-- ── Vision cards ─────────────────────────────────────────────────────────────
+--
+-- Reviewing the spaced-repetition deck from Zeitgeist's Vision. The server owns all of it: what
+-- is due, what a grade does to the schedule. This side only draws one card at a time and sends
+-- the grade, and keeps NOTHING: a grade that fails to send leaves the card on screen, so a
+-- grade is never queued behind the reader's back.
+--
+-- No animation, and no refresh of its own: UIManager's default refresh for a shown or closed
+-- widget is what an e-ink screen wants here.
+
+local GRADES = {
+    { id = "forgot", label = _("Forgot") },
+    { id = "hard", label = _("Hard") },
+    { id = "good", label = _("Good") },
+    { id = "easy", label = _("Easy") },
+}
+
+local CARD_LIMIT = 50
+local CARD_FONT_SIZE = 30
+
+-- urlEncode escapes one query value.
+local function urlEncode(v)
+    return (tostring(v):gsub("[^%w%-_%.~]", function(c) return string.format("%%%02X", string.byte(c)) end))
+end
+
+-- visionFailed tells the reader what went wrong, in one place for all three calls.
+function ZmSync:visionFailed(what, res)
+    UIManager:show(InfoMessage:new{ text = T(_("%1: %2"), what, res or _("no reply")) })
+end
+
+-- showVisionCards opens the category list: "All" first, then the tree, each row indented by
+-- its depth and carrying how many cards are due under it.
+function ZmSync:showVisionCards()
+    if not self:isPaired() then
+        UIManager:show(InfoMessage:new{
+            text = _("Pair first. Use \"Pair this device…\" in this menu, then open Vision cards again.") })
+        return
+    end
+    local ok, res = self:get("/api/vision/tree", self:token())
+    if not ok then
+        self:visionFailed(_("Could not load the categories"), res)
+        return
+    end
+    local nodes = res.nodes or {}
+    if #nodes == 0 then
+        UIManager:show(InfoMessage:new{ text = _("No cards to review yet.") })
+        return
+    end
+
+    local Menu = require("ui/widget/menu")
+    local Screen = require("device").screen
+    local menu
+    local function row(label, at, name, due)
+        return {
+            text = T(_("%1 · %2 due"), label, tostring(due or 0)),
+            at = at, name = name,
+        }
+    end
+    local items = { row(_("All"), nil, _("All"), res.due) }
+    for _i, n in ipairs(nodes) do
+        items[#items + 1] = row(string.rep("    ", n.depth or 0) .. (n.name or ""), n.at, n.name, n.due)
+    end
+    menu = Menu:new{
+        title = _("Vision cards"),
+        item_table = items,
+        is_borderless = true,
+        is_popout = false,
+        covers_fullscreen = true,
+        width = Screen:getWidth(),
+        height = Screen:getHeight(),
+        -- Handled here rather than through each item's callback, so the behaviour does not
+        -- depend on how a given KOReader version dispatches a Menu tap.
+        onMenuSelect = function(_menu, item)
+            self:startVisionSession(menu, item.at, item.name)
+            return true
+        end,
+    }
+    UIManager:show(menu)
+end
+
+-- startVisionSession loads the cards due at one category and shows the first. On failure, or
+-- with nothing due, the category list stays where it is.
+function ZmSync:startVisionSession(menu, at, name)
+    local path = "/api/vision/due?limit=" .. CARD_LIMIT
+    if at and at ~= "" then path = path .. "&at=" .. urlEncode(at) end
+    local ok, res = self:get(path, self:token())
+    if not ok then
+        self:visionFailed(_("Could not load the cards"), res)
+        return
+    end
+    local cards = res.cards or {}
+    if #cards == 0 then
+        UIManager:show(InfoMessage:new{
+            text = T(_("Nothing due in %1."), name or _("All")) })
+        return
+    end
+    if menu then UIManager:close(menu) end
+    self:showVisionCard({ cards = cards, i = 1 })
+end
+
+-- showVisionCard draws card number s.i: the front first. A card with a back shows "Show answer";
+-- one without goes straight to the grade buttons.
+function ZmSync:showVisionCard(s, revealed)
+    local TextViewer = require("ui/widget/textviewer")
+    local card = s.cards[s.i]
+    local text = card.front or card.text or ""
+    local buttons
+    if revealed or (card.back or "") == "" then
+        if (card.back or "") ~= "" then
+            text = text .. "\n\n----------\n\n" .. card.back
+        end
+        local row = {}
+        for _i, g in ipairs(GRADES) do
+            row[#row + 1] = { text = g.label, callback = function() self:gradeVisionCard(s, g.id) end }
+        end
+        buttons = { row }
+    else
+        buttons = {{
+            { text = _("Show answer"), callback = function() self:reopenVisionCard(s, true) end },
+        }}
+    end
+
+    local viewer
+    viewer = TextViewer:new{
+        title = T(_("%1 of %2"), tostring(s.i), tostring(#s.cards)),
+        text = text,
+        text_font_size = CARD_FONT_SIZE,
+        justified = false,
+        buttons_table = buttons,
+        -- Closing the viewer (its X, or Close) ends the session and goes back to the categories.
+        close_callback = function()
+            if s.viewer == viewer and not s.moving then
+                s.viewer = nil
+                self:showVisionCards()
+            end
+        end,
+    }
+    s.viewer = viewer
+    UIManager:show(viewer)
+end
+
+-- reopenVisionCard swaps the shown card's viewer for a fresh one (the answer revealed), without
+-- ending the session.
+function ZmSync:reopenVisionCard(s, revealed)
+    s.moving = true
+    if s.viewer then UIManager:close(s.viewer) end
+    s.moving = false
+    self:showVisionCard(s, revealed)
+end
+
+-- gradeVisionCard sends the grade and, only once the server has stored it, moves on. On a
+-- failure it says so and leaves the card, with its grade buttons, on screen.
+function ZmSync:gradeVisionCard(s, grade)
+    local card = s.cards[s.i]
+    local ok, res = self:post("/api/vision/grade", { id = card.id, grade = grade }, self:token())
+    if not ok then
+        self:visionFailed(_("The grade was not saved"), res)
+        return
+    end
+    s.moving = true
+    if s.viewer then UIManager:close(s.viewer) end
+    s.moving = false
+    s.viewer = nil
+    if s.i >= #s.cards then
+        self:showVisionCards()
+        UIManager:show(InfoMessage:new{ text = _("All done"), timeout = 4 })
+        return
+    end
+    s.i = s.i + 1
+    self:showVisionCard(s)
 end
 
 -- A NETWORK-AWARE SYNC. An e-reader is offline most of the time, and that is the
