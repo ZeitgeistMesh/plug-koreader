@@ -176,6 +176,7 @@ func main() {
 			// Vision's review deck on the reader (visioncards.go): the same token, no session.
 			mux.HandleFunc("/api/vision/tree", a.serveVisionTree)
 			mux.HandleFunc("/api/vision/due", a.serveVisionDue)
+			mux.HandleFunc("/api/vision/cards", a.serveVisionCards)
 			mux.HandleFunc("/api/vision/grade", a.serveVisionGrade)
 
 			// The human half, behind the ordinary gate.

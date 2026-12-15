@@ -11,6 +11,7 @@ package main
 //
 //	GET  /api/vision/tree                      → vision.review.tree, flattened to rows the device can list
 //	GET  /api/vision/due?at=&limit=&through=   → vision.review.due, as cards with a front and a back
+//	GET  /api/vision/cards?path=&limit=&offset= → vision.review.browse, a page of one category's cards, due or not
 //	POST /api/vision/grade {id, grade, reviewed_at} → vision.review.grade
 //
 // The device keeps a deck (the cards due through a day some days ahead) and a buffer of grades,
@@ -18,6 +19,12 @@ package main
 // when it next connects. `through` and `reviewed_at` are how it asks vision for that deck and
 // tells vision which day a late grade belongs to; `duplicate` and `stale` are vision's answers
 // to a grade it already holds or one a later review has overtaken. Both mean "delivered".
+//
+// /api/vision/cards is for BROWSING: the cards of a category whether or not they are due, for the device to
+// read and page through (and to keep a bounded copy of, so browsing works offline). It reads and nothing
+// more: no grade, no queue, no schedule moves, and the device draws it with no grade controls. Vision decides
+// what is in it (the cards its tree counts: inactive, suspended and Out of the queue are left out), and each
+// category's "count" in /api/vision/tree is the `total` of browsing it.
 //
 // A peer error is a JSON error with a non-200 status, never an empty list: a deck that failed to
 // load must not read as "nothing due".
@@ -33,9 +40,10 @@ import (
 )
 
 const (
-	capVisionReviewTree  = "vision.review.tree"
-	capVisionReviewDue   = "vision.review.due"
-	capVisionReviewGrade = "vision.review.grade"
+	capVisionReviewTree   = "vision.review.tree"
+	capVisionReviewDue    = "vision.review.due"
+	capVisionReviewGrade  = "vision.review.grade"
+	capVisionReviewBrowse = "vision.review.browse"
 
 	// visionCallTimeout bounds one call to vision; the device is waiting on it.
 	visionCallTimeout = 10 * time.Second
@@ -43,6 +51,10 @@ const (
 	// is higher than a day's reviewing needs because the device also asks for the days ahead.
 	dueDefaultLimit = 30
 	dueMaxLimit     = 500
+
+	// browseDefaultLimit and browseMaxLimit bound one page of /api/vision/cards (vision's own page bounds).
+	browseDefaultLimit = 50
+	browseMaxLimit     = 200
 )
 
 // reviewGrades are vision.review.grade's four answers, the set and order the phone and the web offer.
@@ -101,6 +113,15 @@ type dueReply struct {
 	Low   int    `json:"low"`
 	// Today is the day vision counts due against, in the person's own timezone.
 	Today string `json:"today,omitempty"`
+}
+
+type cardsReply struct {
+	visionReply
+	Cards []card `json:"cards"`
+	// Total is how many cards are at or under the category, whatever the page; Offset and Limit echo the page.
+	Total  int `json:"total"`
+	Offset int `json:"offset"`
+	Limit  int `json:"limit"`
 }
 
 type gradeRequest struct {
@@ -255,6 +276,56 @@ func (a *app) serveVisionDue(w http.ResponseWriter, r *http.Request) {
 	}
 	out := dueReply{visionReply: visionReply{OK: true}, Cards: []card{}, Due: due.Due, Low: due.Low, Today: due.Today}
 	for _, it := range due.Items {
+		if c, ok := it.card(); ok {
+			out.Cards = append(out.Cards, c)
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// serveVisionCards answers one page of a category's cards, due or not. `path` is a category's `at` from the tree
+// (empty: every category). It only reads.
+func (a *app) serveVisionCards(w http.ResponseWriter, r *http.Request) {
+	caller, ok := a.visionCaller(w, r, http.MethodGet)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	limit, offset := browseDefaultLimit, 0
+	if v := strings.TrimSpace(q.Get("limit")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			writeJSON(w, http.StatusBadRequest, visionReply{Message: "limit must be a whole number above zero"})
+			return
+		}
+		limit = min(n, browseMaxLimit)
+	}
+	if v := strings.TrimSpace(q.Get("offset")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			writeJSON(w, http.StatusBadRequest, visionReply{Message: "offset must be a whole number, zero or more"})
+			return
+		}
+		offset = n
+	}
+	args := map[string]any{"limit": limit, "offset": offset}
+	if at := strings.TrimSpace(firstNonEmptyStr(q.Get("path"), q.Get("at"))); at != "" {
+		args["at"] = at
+	}
+	meta, ok := a.callVision(w, r, caller, capVisionReviewBrowse, args)
+	if !ok {
+		return
+	}
+	var page struct {
+		Items []dueItem `json:"items"`
+		Total int       `json:"total"`
+	}
+	if err := reshape(meta, &page); err != nil {
+		writeJSON(w, http.StatusBadGateway, visionReply{Message: "Vision's cards could not be read"})
+		return
+	}
+	out := cardsReply{visionReply: visionReply{OK: true}, Cards: []card{}, Total: page.Total, Offset: offset, Limit: limit}
+	for _, it := range page.Items {
 		if c, ok := it.card(); ok {
 			out.Cards = append(out.Cards, c)
 		}
