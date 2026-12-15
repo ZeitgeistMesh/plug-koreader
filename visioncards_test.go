@@ -24,6 +24,9 @@ type reviewVision struct {
 	tree  map[string]any
 	due   map[string]any
 	grade map[string]any
+	// browse is vision.review.browse's answer; browseBy, when set, answers per call instead (so a test can page).
+	browse   map[string]any
+	browseBy func(args map[string]any) map[string]any
 }
 
 type reviewCall struct {
@@ -45,6 +48,11 @@ func (f *reviewVision) Call(_ context.Context, _, capability, caller string, arg
 		return f.due, nil
 	case capVisionReviewGrade:
 		return f.grade, nil
+	case capVisionReviewBrowse:
+		if f.browseBy != nil {
+			return f.browseBy(args), nil
+		}
+		return f.browse, nil
 	}
 	return nil, fmt.Errorf("unexpected %s", capability)
 }
@@ -83,6 +91,14 @@ func newReviewVision() *reviewVision {
 			map[string]any{"text": "no ref, so no card"},
 		}},
 		grade: map[string]any{"ref": "vq:1", "due_on": "2026-12-20", "reps": 2},
+		browse: map[string]any{"total": 4, "offset": 0, "limit": 50, "items": []any{
+			map[string]any{"ref": "vq:1", "text": "The words themselves.", "from": "A Book", "chapter": "Chapter 2", "author": "An Author", "page": 41,
+				"source": "koreader", "source_label": "Reader quotes", "due_on": "2026-12-30"},
+			map[string]any{"ref": "vq:2", "text": "ignored for a prompt card", "front": "What is the cue?", "back": "The answer.", "shape": "qa", "source": "responses"},
+			map[string]any{"ref": "obsidian:w1", "text": "tessera\na small tile used in a mosaic", "from": "Words", "chapter": "Mosaics",
+				"source": "obsidian", "source_label": "Obsidian Cards"},
+			map[string]any{"text": "no ref, so no card"},
+		}},
 	}
 }
 
@@ -124,6 +140,7 @@ func TestVisionEndpointsRefuseARequestWithoutAToken(t *testing.T) {
 	}{
 		{"tree", a.serveVisionTree, http.MethodGet, "/api/vision/tree", ""},
 		{"due", a.serveVisionDue, http.MethodGet, "/api/vision/due", ""},
+		{"cards", a.serveVisionCards, http.MethodGet, "/api/vision/cards", ""},
 		{"grade", a.serveVisionGrade, http.MethodPost, "/api/vision/grade", `{"id":"vq:1","grade":"good"}`},
 	}
 	for _, c := range cases {
@@ -468,5 +485,94 @@ func TestVisionGradeForwardsReviewedAtAndReportsDuplicateAndStale(t *testing.T) 
 		if rec.Code != http.StatusOK || !got.OK || got.Duplicate != want.Duplicate || got.Stale != want.Stale {
 			t.Errorf("%s: %d %+v, want ok with duplicate=%v stale=%v", name, rec.Code, got, want.Duplicate, want.Stale)
 		}
+	}
+}
+
+// Browsing: /api/vision/cards forwards the category (as `path`, or `at`), the page and nothing else, as the person; its cards
+// are the due deck's shape (plain, prompt and Words cards); and it never calls anything that could change a schedule.
+func TestVisionCardsForwardsThePageAndShapesCards(t *testing.T) {
+	a := testApp()
+	fv := newReviewVision()
+	a.vision = fv
+	_, token, tk := pairedDevice(t, a)
+
+	rec := visionRequest(t, a, a.serveVisionCards, http.MethodGet, "/api/vision/cards?path=Reader+quotes%2FA+Book&limit=2&offset=4", token, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	c := fv.last()
+	if c.capability != capVisionReviewBrowse || c.caller != tk.Subject || c.args["at"] != "Reader quotes/A Book" || c.args["limit"] != 2 || c.args["offset"] != 4 {
+		t.Errorf("vision call = %s as %q %v", c.capability, c.caller, c.args)
+	}
+	got := decode[cardsReply](t, rec)
+	if !got.OK || got.Total != 4 || got.Offset != 4 || got.Limit != 2 || len(got.Cards) != 3 {
+		t.Fatalf("reply = %+v, want ok, total 4, offset 4, limit 2 and 3 cards (the one with no id is dropped)", got)
+	}
+	plain, prompt, words := got.Cards[0], got.Cards[1], got.Cards[2]
+	if plain.ID != "vq:1" || plain.Front != "The words themselves." || plain.Back != "" || plain.DueOn != "2026-12-30" ||
+		strings.Join(plain.Path, "/") != "Reader quotes/A Book" {
+		t.Errorf("plain card = %+v", plain)
+	}
+	if prompt.Front != "What is the cue?" || prompt.Back != "The answer." || prompt.Shape != "qa" {
+		t.Errorf("prompt card = %+v", prompt)
+	}
+	if words.Front != "tessera\na small tile used in a mosaic" || words.Back != "" || words.From != "Words · Mosaics" ||
+		strings.Join(words.Path, "/") != "Obsidian Cards/Words/Mosaics" {
+		t.Errorf("Words card = %+v", words)
+	}
+
+	// `at` is accepted as the same thing; no path means every category (nothing is sent), the default page, a bounded page.
+	visionRequest(t, a, a.serveVisionCards, http.MethodGet, "/api/vision/cards?at=Responses", token, "")
+	if c := fv.last(); c.args["at"] != "Responses" {
+		t.Errorf("at alias: %v", c.args)
+	}
+	visionRequest(t, a, a.serveVisionCards, http.MethodGet, "/api/vision/cards", token, "")
+	if c := fv.last(); c.args["limit"] != browseDefaultLimit || c.args["offset"] != 0 {
+		t.Errorf("defaults: %v", c.args)
+	} else if _, has := c.args["at"]; has {
+		t.Errorf("at was sent with no category: %v", c.args)
+	}
+	visionRequest(t, a, a.serveVisionCards, http.MethodGet, "/api/vision/cards?limit=99999", token, "")
+	if c := fv.last(); c.args["limit"] != browseMaxLimit {
+		t.Errorf("limit 99999 reached vision as %v, want %d", c.args["limit"], browseMaxLimit)
+	}
+	for _, bad := range []string{"limit=abc", "limit=0", "offset=-1", "offset=x"} {
+		if rec := visionRequest(t, a, a.serveVisionCards, http.MethodGet, "/api/vision/cards?"+bad, token, ""); rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d, want 400", bad, rec.Code)
+		}
+	}
+	// Reading only: every call made was the browse capability, never a grade.
+	for _, call := range fv.calls {
+		if call.capability != capVisionReviewBrowse {
+			t.Errorf("browsing called %s", call.capability)
+		}
+	}
+}
+
+// Browse failures are errors the device can show, never an empty category; and the verb and token are checked first.
+func TestVisionCardsErrorsSurface(t *testing.T) {
+	a := testApp()
+	fv := newReviewVision()
+	a.vision = fv
+	_, token, _ := pairedDevice(t, a)
+	if rec := visionRequest(t, a, a.serveVisionCards, http.MethodPost, "/api/vision/cards", token, "{}"); rec.Code != http.StatusMethodNotAllowed {
+		t.Errorf("POST cards: %d, want 405", rec.Code)
+	}
+	if rec := visionRequest(t, a, a.serveVisionCards, http.MethodGet, "/api/vision/cards", "", ""); rec.Code != http.StatusUnauthorized {
+		t.Errorf("no token: %d, want 401", rec.Code)
+	}
+	if fv.count() != 0 {
+		t.Errorf("vision was called on a refused request")
+	}
+	fv.fail = fmt.Errorf("vision is down")
+	rec := visionRequest(t, a, a.serveVisionCards, http.MethodGet, "/api/vision/cards?path=Responses", token, "")
+	if rec.Code == http.StatusOK || !strings.Contains(decode[visionReply](t, rec).Message, "vision is down") {
+		t.Errorf("a peer error became %d %s", rec.Code, rec.Body.String())
+	}
+	fv.fail = nil
+	fv.browse = map[string]any{"error": "could not read your memories", "body": "could not read your memories"}
+	rec = visionRequest(t, a, a.serveVisionCards, http.MethodGet, "/api/vision/cards", token, "")
+	if rec.Code == http.StatusOK || !strings.Contains(rec.Body.String(), "could not read your memories") {
+		t.Errorf("an error body became %d %s", rec.Code, rec.Body.String())
 	}
 }
