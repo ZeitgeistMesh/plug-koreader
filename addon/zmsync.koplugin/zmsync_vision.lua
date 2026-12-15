@@ -815,7 +815,9 @@ function ZmSync:storedBrowse(prefix)
     return out
 end
 
--- browseCards returns the cards to browse for a category row, and a note when they are not all of them.
+-- browseCards returns the cards to browse for a category row, and a note when they are not all of them. With
+-- no cards it returns nil and either the reason the server could not be read or, third, true when the copy has
+-- none of the category and there is no network to read it from.
 -- The copy on the reader is used when it holds the whole category (it always does when the library fits
 -- BROWSE_KEEP); otherwise the server is read, and with no network the copy's share is shown, with a note.
 function ZmSync:browseCards(item)
@@ -832,14 +834,19 @@ function ZmSync:browseCards(item)
         end
         if #have == 0 then return nil, total or _("no reply") end -- total is the reason when cards is nil
     end
-    if #have == 0 then return nil, _("These cards are not kept on this reader. Connect to browse them.") end
+    if #have == 0 then return nil, nil, true end
     return have, T(_("Offline: %1 of %2 cards are kept on this reader."), tostring(#have), tostring(want))
 end
 
 function ZmSync:startBrowse(menu, item)
-    local cards, note = self:browseCards(item)
+    local cards, note, not_kept = self:browseCards(item)
     if not cards then
-        UIManager:show(InfoMessage:new{ text = T(_("Could not open %1: %2"), item.name or _("All"), note or _("no reply")) })
+        local name = item.name or _("All")
+        if not_kept then
+            UIManager:show(InfoMessage:new{ text = T(_("The cards in %1 are not kept on this reader. Connect to browse them."), name) })
+        else
+            UIManager:show(InfoMessage:new{ text = T(_("Could not open %1: %2"), name, note or _("no reply")) })
+        end
         return
     end
     if #cards == 0 then
