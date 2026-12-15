@@ -15,6 +15,15 @@ things, all in the plugin's own settings so that review works with no network an
   * DONE       (zmsync.lua)        the cards graded since that deck was fetched, hidden until the
                                    next refresh, because the server, not the device, schedules them.
 
+BROWSING
+--------
+Any category can also be BROWSED, due or not: its cards a screen at a time, page forward and back,
+"Show answer" on a card that has one, and no grade controls. Browsing never grades, queues or
+reschedules anything and sends nothing to the server except reading requests. Tapping a category
+with nothing due opens it in browse; HOLDING any row browses it, whatever is due. The deck keeps a
+bounded copy of the cards (BROWSE_KEEP, refreshed whenever the deck is) so browsing works offline;
+a category the copy does not hold whole is read from the server while online.
+
 A grade is stored at once and the screen moves on; nothing waits for the network. The buffer is
 sent, in order, whenever the network comes up, when Vision cards opens, when it is left, and from
 "Sync grades now". An entry leaves the buffer only after the server has ACCEPTED it (a reply of
@@ -67,6 +76,9 @@ end
 
 local DECK_FILE = DataStorage:getSettingsDir() .. "/zmsync_deck.lua"
 local DECK_LIMIT = 400          -- cards asked for in one deck
+local BROWSE_KEEP = 600         -- cards kept on the reader for offline browsing, all categories together
+local BROWSE_PAGE = 200         -- cards asked for in one request of the browse copy (the server's page cap)
+local BROWSE_LIVE_MAX = 1000    -- cards read live when a category is browsed online and the copy lacks it
 local DEFAULT_DAYS = 7
 local MAX_DAYS = 14
 local DEFAULT_PER_SCREEN = 1
@@ -258,10 +270,17 @@ function ZmSync:refreshDeck()
     local ok2, due, code2 = self:get("/api/vision/due?limit=" .. DECK_LIMIT .. "&through=" .. through, self:token())
     if not ok2 then return false, due, code2 end
 
+    -- The copy of every card for offline browsing. If it cannot be read the last one is kept: the
+    -- review deck above must not fail because browsing's copy did.
+    local old = self:visionDeck()
+    local browse = self:fetchBrowseSet(BROWSE_KEEP)
+    if browse == nil and old then browse = old.browse end
+
     local store = self:visionDeckStore()
     store:saveSetting("deck", {
         fetched_on = today(), fetched_at = os.time(), through = through,
         nodes = tree.nodes or {}, cards = due.cards or {},
+        count = tonumber(tree.count) or 0, browse = browse,
     })
     store:flush()
     -- The server now schedules everything it has been sent. What is still in the buffer has not been
@@ -271,6 +290,38 @@ function ZmSync:refreshDeck()
     self.settings:saveSetting("vision_done", done)
     self.settings:flush()
     return true
+end
+
+-- browsePath is a category's path for /api/vision/cards: the tree row's `at`, URL-escaped. "" for every category.
+local function browseQuery(at, limit, offset)
+    local url = require("socket.url")
+    local q = "limit=" .. limit .. "&offset=" .. offset
+    if at and at ~= "" then q = "path=" .. url.escape(at) .. "&" .. q end
+    return "/api/vision/cards?" .. q
+end
+
+-- fetchCards reads up to `max` cards of a category (at "" = all), a page at a time, from the server. It returns
+-- cards, total, or nil and the reason when any page could not be read. It only reads.
+function ZmSync:fetchCards(at, max)
+    local cards, total, offset = {}, nil, 0
+    while #cards < max do
+        local want = math.min(BROWSE_PAGE, max - #cards)
+        local ok, res, code = self:get(browseQuery(at, want, offset), self:token())
+        if not ok then return nil, res, code end
+        total = tonumber(res.total) or total or 0
+        local got = res.cards or {}
+        for _i, c in ipairs(got) do cards[#cards + 1] = c end
+        offset = offset + want
+        if #got < want or offset >= total then break end
+    end
+    return cards, total or #cards
+end
+
+-- fetchBrowseSet is the bounded copy kept for offline browsing: nil when it could not be read.
+function ZmSync:fetchBrowseSet(keep)
+    local cards, total = self:fetchCards("", keep)
+    if not cards then return nil end
+    return { cards = cards, total = total, fetched_at = os.time() }
 end
 
 local function isDue(card, day, done)
@@ -294,6 +345,16 @@ end
 
 -- ── the category list ────────────────────────────────────────────────────────
 
+-- rowText is a category row: "Name · N due · M cards". M is how many cards the category holds, due or not.
+local function cardsText(n)
+    n = tonumber(n) or 0
+    if n == 1 then return _("1 card") end
+    return T(_("%1 cards"), tostring(n))
+end
+local function rowText(name, due, count)
+    return T(_("%1 · %2 due · %3"), name, tostring(due), cardsText(count))
+end
+
 -- The expanded rows are remembered while the plugin runs.
 local function expandedSet(self)
     self._vision_expanded = self._vision_expanded or {}
@@ -313,8 +374,15 @@ function ZmSync:categoryRows()
         end
         return n
     end
+    local total = tonumber(deck.count)
+    if not total then
+        total = 0
+        for _i, n in ipairs(deck.nodes or {}) do
+            if (n.depth or 0) == 0 then total = total + (tonumber(n.count) or 0) end
+        end
+    end
     local rows = {
-        { text = T(_("%1 · %2 due"), _("All"), tostring(dueUnder({}))), name = _("All"), path = {} },
+        { text = rowText(_("All"), dueUnder({}), total), name = _("All"), path = {}, at = "", count = total, due = dueUnder({}) },
     }
     local nodes, expanded = deck.nodes or {}, expandedSet(self)
     local hide_below -- while set, rows deeper than this belong to a closed row
@@ -327,9 +395,10 @@ function ZmSync:categoryRows()
             local has_children = nxt ~= nil and (nxt.depth or 0) > depth
             local open = has_children and expanded[n.at] == true
             rows[#rows + 1] = {
-                text = string.rep("    ", depth) .. T(_("%1 · %2 due"), n.name or "", tostring(dueUnder(n.path or {}))),
+                text = string.rep("    ", depth) .. rowText(n.name or "", dueUnder(n.path or {}), n.count),
                 mandatory = has_children and (open and "▾" or "▸") or nil,
                 name = n.name, path = n.path or {}, key = n.at, toggle = has_children,
+                at = n.at or "", count = tonumber(n.count) or 0, due = dueUnder(n.path or {}),
             }
             if has_children and not open then hide_below = depth end
         end
@@ -358,6 +427,7 @@ function ZmSync:showVisionCategories()
         is_popout = false,
         covers_fullscreen = true,
         title_bar_fm_style = true,
+        subtitle = _("Tap a row to review it. Hold a row to browse it."),
         width = Screen:getWidth(),
         height = Screen:getHeight(),
         -- Handled here, not through each row's callback, so a tap's position is known: the right
@@ -375,6 +445,11 @@ function ZmSync:showVisionCategories()
                 return true
             end
             self:startVisionSession(menu, item)
+            return true
+        end,
+        -- A hold browses the category, whatever is due in it.
+        onMenuHold = function(_menu, item)
+            self:startBrowse(menu, item)
             return true
         end,
     }
@@ -417,7 +492,8 @@ end
 function ZmSync:startVisionSession(menu, item)
     local cards = self:deckCards(item.path)
     if #cards == 0 then
-        UIManager:show(InfoMessage:new{ text = T(_("Nothing due in %1."), item.name or _("All")) })
+        -- Nothing to review here: show its cards instead of a dead end.
+        self:startBrowse(menu, item)
         return
     end
     if menu then UIManager:close(menu) end
@@ -456,8 +532,14 @@ end
 
 local function screenTitle(s, blocks)
     local first, last = s.pos, s.pos + #blocks - 1
-    if first == last then return T(_("%1 of %2"), tostring(first), tostring(#s.cards)) end
-    return T(_("%1-%2 of %3"), tostring(first), tostring(last), tostring(#s.cards))
+    local range
+    if first == last then
+        range = T(_("%1 of %2"), tostring(first), tostring(#s.cards))
+    else
+        range = T(_("%1-%2 of %3"), tostring(first), tostring(last), tostring(#s.cards))
+    end
+    if s.browse then return T(_("%1 · %2"), s.name or _("All"), range) end
+    return range
 end
 
 local function makeBlocks(s)
@@ -482,12 +564,27 @@ local VisionScreen = InputContainer:extend{
     on_reveal = nil, -- function(i)
     on_grade = nil,  -- function(i, grade_id)
     on_close = nil,  -- function()
+    -- Browsing: no grades. A block shows "Show answer" if it has one, and a Previous / Next row pages.
+    browse = false,
+    on_prev = nil,   -- function()
+    on_next = nil,   -- function()
+    can_prev = false,
+    can_next = false,
 }
 
 function VisionScreen:init()
     self.dimen = Geom:new{ x = 0, y = 0, w = Screen:getWidth(), h = Screen:getHeight() }
     if Device:hasKeys() then
         self.key_events = { Close = { { Device.input.group.Back } } }
+        if self.browse then
+            local g = Device.input.group
+            if g.PgFwd then self.key_events.BrowseNext = { { g.PgFwd } } end
+            if g.PgBack then self.key_events.BrowsePrev = { { g.PgBack } } end
+        end
+    end
+    if self.browse and Device:isTouchDevice() then
+        local GestureRange = require("ui/gesturerange")
+        self.ges_events = { BrowseSwipe = { GestureRange:new{ ges = "swipe", range = self.dimen } } }
     end
     self:build()
 end
@@ -509,7 +606,9 @@ function VisionScreen:build()
 
     local n = #self.blocks
     local sep_h = Size.line.thick
-    local block_h = math.floor((H - self.titlebar:getHeight() - (n - 1) * sep_h) / n)
+    -- Browsing has a Previous / Next row under the blocks instead of a grade row in each.
+    local nav_h = self.browse and (btn_h + sep_h) or 0
+    local block_h = math.floor((H - self.titlebar:getHeight() - nav_h - (n - 1) * sep_h) / n)
     local text_h = math.max(block_h - btn_h - 2 * pad, Screen:scaleBySize(40))
     local face = Font:getFace("x_smallinfofont", self.font_size)
 
@@ -525,8 +624,11 @@ function VisionScreen:build()
             }
             from_h = from_w:getSize().h + Screen:scaleBySize(6)
         end
+        -- A browsed card with nothing to reveal, or already revealed, has no row under it: its words get the room.
+        local has_row = not self.browse or (b.has_back and not b.revealed)
         local scroll = ScrollTextWidget:new{
-            text = b.text, face = face, width = W - 2 * pad, height = text_h - (from_h or 0), dialog = self,
+            text = b.text, face = face, width = W - 2 * pad,
+            height = (has_row and text_h or math.max(block_h - 2 * pad, Screen:scaleBySize(40))) - (from_h or 0), dialog = self,
         }
         -- A stray tap must not turn the page; a swipe does. setTapScrollEnabled is newer than the
         -- KOReader on some readers (v2026.03 has none), where the tap handler is simply replaced.
@@ -538,7 +640,14 @@ function VisionScreen:build()
         self.scrolls[i] = scroll
 
         local bottom
-        if b.graded then
+        if self.browse then
+            if has_row then
+                bottom = ButtonTable:new{
+                    width = W, zero_sep = true, show_parent = self,
+                    buttons = {{ { text = _("Show answer"), callback = function() self.on_reveal(i) end } }},
+                }
+            end
+        elseif b.graded then
             -- centred in a row as high as the buttons it replaces
             bottom = require("ui/widget/container/centercontainer"):new{
                 dimen = Geom:new{ w = W, h = btn_h },
@@ -556,17 +665,29 @@ function VisionScreen:build()
             end
             bottom = ButtonTable:new{ width = W, zero_sep = true, show_parent = self, buttons = { row } }
         end
-        self.button_tables[i] = bottom
+        self.button_tables[i] = bottom or false
 
         group[#group + 1] = FrameContainer:new{
             bordersize = 0, margin = 0, padding = 0,
             padding_left = pad, padding_right = pad, padding_top = pad, padding_bottom = pad,
             from_w and VerticalGroup:new{ align = "left", scroll, VerticalSpan:new{ width = Screen:scaleBySize(6) }, from_w } or scroll,
         }
-        group[#group + 1] = bottom
+        if bottom then group[#group + 1] = bottom end
         if i < n then
             group[#group + 1] = LineWidget:new{ dimen = Geom:new{ w = W, h = sep_h }, background = Blitbuffer.COLOR_BLACK }
         end
+    end
+
+    if self.browse then
+        group[#group + 1] = LineWidget:new{ dimen = Geom:new{ w = W, h = sep_h }, background = Blitbuffer.COLOR_BLACK }
+        self.nav_table = ButtonTable:new{
+            width = W, zero_sep = true, show_parent = self,
+            buttons = {{
+                { text = _("Previous"), enabled = self.can_prev, callback = function() if self.on_prev then self.on_prev() end end },
+                { text = _("Next"), enabled = self.can_next, callback = function() if self.on_next then self.on_next() end end },
+            }},
+        }
+        group[#group + 1] = self.nav_table
     end
 
     self[1] = FrameContainer:new{
@@ -588,6 +709,24 @@ function VisionScreen:onShow()
     return true
 end
 
+function VisionScreen:onBrowseNext()
+    if self.can_next and self.on_next then self.on_next() end
+    return true
+end
+
+function VisionScreen:onBrowsePrev()
+    if self.can_prev and self.on_prev then self.on_prev() end
+    return true
+end
+
+-- A swipe left goes on, a swipe right goes back (the page-turn a reader expects).
+function VisionScreen:onBrowseSwipe(_arg, ges)
+    local dir = ges and ges.direction
+    if dir == "west" then return self:onBrowseNext() end
+    if dir == "east" then return self:onBrowsePrev() end
+    return false
+end
+
 function VisionScreen:onClose()
     if self.on_close then self.on_close() end
     return true
@@ -599,13 +738,18 @@ function ZmSync:showVisionScreen(s)
     s.blocks = blocks
     local title = screenTitle(s, blocks)
     local font_size = FONT_SIZE[#blocks] or FONT_SIZE[MAX_PER_SCREEN]
+    local can_prev, can_next = s.pos > 1, s.pos + #blocks <= #s.cards
     if s.screen then
         s.screen.blocks, s.screen.title, s.screen.font_size = blocks, title, font_size
+        s.screen.can_prev, s.screen.can_next = can_prev, can_next
         s.screen:refresh()
         return
     end
     s.screen = VisionScreen:new{
         title = title, blocks = blocks, font_size = font_size,
+        browse = s.browse or false, can_prev = can_prev, can_next = can_next,
+        on_prev = function() self:pageBrowse(s, -1) end,
+        on_next = function() self:pageBrowse(s, 1) end,
         on_reveal = function(i)
             local b = s.blocks[i]
             if b and not b.graded then
@@ -614,8 +758,8 @@ function ZmSync:showVisionScreen(s)
                 s.screen:refresh()
             end
         end,
-        on_grade = function(i, grade) self:gradeBlock(s, i, grade) end,
-        on_close = function() self:endVisionSession(s) end,
+        on_grade = function(i, grade) if not s.browse then self:gradeBlock(s, i, grade) end end,
+        on_close = function() if s.browse then self:endBrowse(s) else self:endVisionSession(s) end end,
     }
     UIManager:show(s.screen)
 end
@@ -655,6 +799,75 @@ function ZmSync:endVisionSession(s)
             self._vision_menu:switchItemTable(self:categoryTitle(), rows)
         end
     end)
+end
+
+
+-- ── browsing: the cards of a category, due or not, with no grades ─────────────
+
+-- storedBrowse is the offline copy's cards at or under a category, in the server's order.
+function ZmSync:storedBrowse(prefix)
+    local deck = self:visionDeck()
+    local out = {}
+    if not deck or type(deck.browse) ~= "table" then return out end
+    for _i, c in ipairs(deck.browse.cards or {}) do
+        if pathHas(c.path, prefix or {}) then out[#out + 1] = c end
+    end
+    return out
+end
+
+-- browseCards returns the cards to browse for a category row, and a note when they are not all of them.
+-- The copy on the reader is used when it holds the whole category (it always does when the library fits
+-- BROWSE_KEEP); otherwise the server is read, and with no network the copy's share is shown, with a note.
+function ZmSync:browseCards(item)
+    local want = tonumber(item.count) or 0
+    local have = self:storedBrowse(item.path)
+    if #have >= want then return have end
+    if not networkDown() and self:isPaired() then
+        local cards, total = self:fetchCards(item.at or "", BROWSE_LIVE_MAX)
+        if cards then
+            if #cards < total then
+                return cards, T(_("Showing the first %1 of %2 cards."), tostring(#cards), tostring(total))
+            end
+            return cards
+        end
+        if #have == 0 then return nil, total or _("no reply") end -- total is the reason when cards is nil
+    end
+    if #have == 0 then return nil, _("These cards are not kept on this reader. Connect to browse them.") end
+    return have, T(_("Offline: %1 of %2 cards are kept on this reader."), tostring(#have), tostring(want))
+end
+
+function ZmSync:startBrowse(menu, item)
+    local cards, note = self:browseCards(item)
+    if not cards then
+        UIManager:show(InfoMessage:new{ text = T(_("Could not open %1: %2"), item.name or _("All"), note or _("no reply")) })
+        return
+    end
+    if #cards == 0 then
+        UIManager:show(InfoMessage:new{ text = T(_("No cards in %1."), item.name or _("All")) })
+        return
+    end
+    if menu then UIManager:close(menu) end
+    local s = { cards = cards, pos = 1, per = self:visionPerScreen(), name = item.name, browse = true }
+    self:showVisionScreen(s)
+    if note then UIManager:show(InfoMessage:new{ text = note, timeout = 4 }) end
+end
+
+-- pageBrowse moves a browse screen forward (1) or back (-1) by one screen of cards.
+function ZmSync:pageBrowse(s, dir)
+    if s.ended then return end
+    local per = s.per
+    local pos = s.pos + dir * per
+    if pos < 1 or pos > #s.cards then return end
+    s.pos = pos
+    self:showVisionScreen(s)
+end
+
+-- endBrowse leaves a browse screen for the category list. Nothing is sent: browsing is reading.
+function ZmSync:endBrowse(s)
+    if s.ended then return end
+    s.ended = true
+    if s.screen then UIManager:close(s.screen) end
+    self:showVisionCategories()
 end
 
 end
