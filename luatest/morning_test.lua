@@ -157,6 +157,64 @@ test("the whole morning with a network", function()
     eq(W.UI.suspends, 1)
 end)
 
+local function drawn(w, kind, seen)
+    seen = seen or {}
+    if type(w) ~= "table" or seen[w] then return false end
+    seen[w] = true
+    if w.kind == kind then return true end
+    for _, child in ipairs(w) do
+        if drawn(child, kind, seen) then return true end
+    end
+    return false
+end
+
+test("the sleeping card has no buttons, and they are back on waking", function()
+    prepared(at(7))
+    W.server = server()
+    W.net.comes_up_after = 2
+    W.run(25 * 60)
+    W.button("Skip the cards").callback()
+    W.run(20)
+    eq(W.UI.suspends, 1)
+    local s = W.morning()
+    eq(drawn(s[1], "buttons"), false, "asleep")
+    eq(s.title, "Next: Round the park")
+    has(s.detail, "08:25")
+    eq(s.status, "Synced.")
+    W.device.screen_saver_mode = false
+    W.plugin:onResume()
+    eq(drawn(W.morning()[1], "buttons"), true, "awake")
+end)
+
+test("a sleeping card says nothing but the next line, its time and the sync", function()
+    prepared(at(7), 0)
+    W.server = server()
+    W.net.comes_up_after = 2
+    W.run(25 * 60)
+    W.button("5 min").callback()
+    has(W.morning().detail, "cards")
+    W.run(20)
+    local words = {}
+    local function walk(w)
+        if type(w) ~= "table" then return end
+        if w.kind == "textbox" then words[#words + 1] = w.text end
+        for _, child in ipairs(w) do walk(child) end
+    end
+    walk(W.morning()[1])
+    eq(table.concat(words, " | "), "Next: Round the park | 08:25 · 30 min | Synced.")
+end)
+
+test("a sleep that does not happen gives the buttons back", function()
+    prepared(at(7))
+    W.server = server()
+    W.net.comes_up_after = 2
+    W.UI.suspend = function(self) self.suspends = self.suspends + 1 end
+    to_next()
+    W.run(20)
+    W.run(60)
+    eq(drawn(W.morning()[1], "buttons"), true)
+end)
+
 test("no network: everything waits, and it still sleeps", function()
     prepared(at(7))
     W.run(25 * 60)

@@ -76,7 +76,7 @@ local screen     -- the notice or next card on screen
 local session    -- the card session
 local flow       -- the sync-and-sleep in progress
 local unsaved      -- the day the state could not be written: nothing more starts by itself that day
-local tick, showNext, finishCards, resume
+local tick, showNext, finishCards, resume, wakeCardIfAwake
 
 -- ── files ────────────────────────────────────────────────────────────────────
 
@@ -216,6 +216,7 @@ local MorningScreen = InputContainer:extend{
     buttons = nil, -- rows of ButtonTable buttons
     on_touch = nil,
     on_back = nil,
+    asleep = nil, -- the words to show while the reader sleeps, when buttons could not work
 }
 
 function MorningScreen:init()
@@ -233,24 +234,29 @@ function MorningScreen:build()
         return TextBoxWidget:new{ text = str, width = W - 2 * pad, alignment = "center",
             face = Font:getFace(bold and "tfont" or "infofont", size) }
     end
-    local buttons = ButtonTable:new{ width = W - 2 * pad, buttons = self.buttons or {}, zero_sep = true, show_parent = self }
+    local buttons = not self.asleep
+        and ButtonTable:new{ width = W - 2 * pad, buttons = self.buttons or {}, zero_sep = true, show_parent = self }
     local words = VerticalGroup:new{ align = "center", text(self.title, 30, true) }
-    if self.detail ~= "" then
+    local detail = self.asleep and self.asleep.detail or self.detail
+    if detail ~= "" then
         words[#words + 1] = VerticalSpan:new{ width = pad }
-        words[#words + 1] = text(self.detail, 24)
+        words[#words + 1] = text(detail, 24)
     end
     if self.status ~= "" then
         words[#words + 1] = VerticalSpan:new{ width = 2 * pad }
         words[#words + 1] = text(self.status, 18)
     end
-    local body_h = H - buttons:getSize().h - pad
+    local body_h = buttons and H - buttons:getSize().h - pad or H
+    local column = VerticalGroup:new{
+        align = "center",
+        CenterContainer:new{ dimen = Geom:new{ w = W, h = body_h }, words },
+    }
+    if buttons then
+        column[#column + 1] = CenterContainer:new{ dimen = Geom:new{ w = W, h = buttons:getSize().h }, buttons }
+    end
     self[1] = FrameContainer:new{
         background = Blitbuffer.COLOR_WHITE, bordersize = 0, margin = 0, padding = 0, width = W, height = H,
-        VerticalGroup:new{
-            align = "center",
-            CenterContainer:new{ dimen = Geom:new{ w = W, h = body_h }, words },
-            CenterContainer:new{ dimen = Geom:new{ w = W, h = buttons:getSize().h }, buttons },
-        },
+        column,
     }
 end
 
@@ -291,6 +297,7 @@ local function unschedule()
         UIManager:unschedule(flow.poll)
         UIManager:unschedule(flow.sleep)
     end
+    UIManager:unschedule(wakeCardIfAwake)
 end
 
 -- dropFlow lets go of a sync that has not ended: standby, the busy mark and the flow itself.
@@ -424,23 +431,28 @@ end
 
 -- ── next, sync, sleep ────────────────────────────────────────────────────────
 
+-- nextWords is the card's title and detail. The detail while asleep leaves the note out.
 local function nextWords(day, note)
     local nxt = day.next
     local lines = {}
-    if note then lines[#lines + 1] = note end
+    local function words(title)
+        local plain = table.concat(lines, "\n\n")
+        if note then table.insert(lines, 1, note) end
+        return title, table.concat(lines, "\n\n"), plain
+    end
     if not day.date then
         lines[#lines + 1] = _("Your list for today is not on this reader. Sync to fetch it.")
-        return _("Done for now"), table.concat(lines, "\n\n")
+        return words(_("Done for now"))
     end
     if not nxt then
         lines[#lines + 1] = _("Nothing more is on your list.")
-        return _("Done for now"), table.concat(lines, "\n\n")
+        return words(_("Done for now"))
     end
     local when = {}
     if (nxt.time or "") ~= "" then when[#when + 1] = nxt.time end
     if tonumber(nxt.minutes) and nxt.minutes > 0 then when[#when + 1] = T(_("%1 min"), tostring(nxt.minutes)) end
     if #when > 0 then lines[#lines + 1] = table.concat(when, " · ") end
-    return T(_("Next: %1"), nxt.name), table.concat(lines, "\n\n")
+    return words(T(_("Next: %1"), nxt.name))
 end
 
 local function setStatus(text)
@@ -448,6 +460,19 @@ local function setStatus(text)
         screen.status = text
         screen:refresh()
     end
+end
+
+-- wakeCard gives a card drawn for sleep its buttons and words back.
+local function wakeCard()
+    if screen and screen.asleep then
+        screen.asleep = nil
+        screen:refresh()
+    end
+end
+
+-- A sleep that has not happened leaves the card in use: unless the reader says it is asleep.
+wakeCardIfAwake = function()
+    if not Device.screen_saver_mode then wakeCard() end
 end
 
 local function cancelSleep()
@@ -460,6 +485,7 @@ end
 
 -- A touch anywhere keeps the reader awake. Only this has a grace: the buttons and Back always count.
 local function touched()
+    wakeCardIfAwake()
     if flow and now() - flow.shown >= TAP_GRACE then cancelSleep() end
 end
 
@@ -471,8 +497,10 @@ local function goToSleep()
     if screen then
         UIManager:close(screen)
         screen.status = flow.said -- this stays on the screen all the while it sleeps: no countdown on it
+        screen.asleep = { detail = flow.plain } -- and no buttons, which cannot work asleep
         screen:build()
         UIManager:show(screen)
+        UIManager:scheduleIn(SLEEP_WRAP_LIFE, wakeCardIfAwake)
     end
     UIManager:suspend()
 end
@@ -549,10 +577,10 @@ showNext = function(note)
     local st = loadState()
     st.step = "next"
     saveState(st)
-    local title, detail = nextWords(dayOf(cur:morningPacket()), note)
+    local title, detail, plain = nextWords(dayOf(cur:morningPacket()), note)
     -- When the card stops being worth showing to somebody waking the reader.
     local endsAt = epochToday((cur:morningPacket() or {}).window_end) or now()
-    flow = { shown = now(), cancelled = false, expires = math.max(endsAt, now()) + ABANDON_AFTER }
+    flow = { shown = now(), cancelled = false, expires = math.max(endsAt, now()) + ABANDON_AFTER, plain = plain }
     flow.sync = guard(connectAndSync)
     flow.poll = guard(poll)
     flow.sleep = guard(goToSleep)
@@ -663,6 +691,7 @@ function ZmSync:onResume()
     cur = self
     guard(function()
         letSleepScreenBe()
+        wakeCard()
         -- The card left up from a sleep long ago gives way to the book.
         if screen and flow and flow.synced ~= nil and now() > flow.expires then closeScreen() end
         self:morningStart()
