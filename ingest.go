@@ -141,7 +141,11 @@ func (b *eventBatch) UnmarshalJSON(data []byte) error {
 }
 
 type ingestReply struct {
-	OK        bool `json:"ok"`
+	OK bool `json:"ok"`
+	// AddonVersion names the plugin this server now has; the reader offers "Update addon" when it
+	// differs from the one it runs.
+	AddonVersion string `json:"addon_version,omitempty"`
+
 	Accepted  int  `json:"accepted"`
 	Duplicate int  `json:"duplicate"`
 	// Updated counts annotations whose CONTENT changed under an id we already held — a
@@ -239,6 +243,7 @@ func (a *app) serveIngest(w http.ResponseWriter, r *http.Request) {
 
 	res := a.storeEvents(r.Context(), tk, dev, req.Events)
 	res.Device = dev.Name
+	res.AddonVersion = addonVersion()
 	res.Book = a.receiptFor(r.Context(), tk, req.CurrentBook, req.Events)
 	res.Position = a.syncPosition(r.Context(), tk, dev, req.Position)
 

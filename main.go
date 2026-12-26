@@ -186,6 +186,7 @@ func main() {
 			mux.HandleFunc("/api/vision/cards", a.serveVisionCards)
 			mux.HandleFunc("/api/vision/grade", a.serveVisionGrade)
 			mux.HandleFunc("/api/morning", a.serveMorningPacket)
+			mux.HandleFunc("/api/addon", a.serveAddonPackage)
 
 			// The human half, behind the ordinary gate.
 			mux.HandleFunc("/", a.serveReadingRoot)

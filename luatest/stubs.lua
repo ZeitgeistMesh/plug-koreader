@@ -23,6 +23,22 @@ io.open = function(path, mode)
     return f, err
 end
 
+local function sh(cmd)
+    local p = assert(io.popen(cmd))
+    local out = p:read("*a")
+    p:close()
+    return out
+end
+
+local function sha256(s)
+    local path = TMP .. ".hash"
+    local f = assert(realOpen(path, "wb"))
+    f:write(s)
+    f:close()
+    return sh("sha256sum '" .. path .. "'"):match("^%x+")
+end
+W.sha256 = sha256
+
 local function serialize(v)
     local t = type(v)
     if t == "string" then return string.format("%q", v) end
@@ -93,6 +109,7 @@ local function install()
         hooks[w] = nil
     end
     function UIManager:setDirty() end
+    function UIManager:askForRestart(text) W.restart = text end
     function UIManager:preventStandby() self.prevented = self.prevented + 1 end
     function UIManager:allowStandby() self.prevented = self.prevented - 1 end
     UIManager.event_hook = { registerWidget = function(_, _name, w) hooks[w] = true end }
@@ -186,7 +203,7 @@ local function install()
             local args = { ... }
             return (s:gsub("%%(%d)", function(n) return tostring(args[tonumber(n)]) end))
         end, fsyncOpenedFile = function() end, fsyncDirectory = function() end },
-        ["ffi/sha2"] = { md5 = function(s) return "md5:" .. s end },
+        ["ffi/sha2"] = { md5 = function(s) return "md5:" .. s end, sha256 = sha256 },
         ["datastorage"] = { getSettingsDir = function() return TMP end },
         ["luasettings"] = { open = function(_, file)
             local ok, data = pcall(dofile, file)
@@ -205,7 +222,13 @@ local function install()
                 f:close()
                 return "file"
             end,
-            dir = function() return function() return nil end, {} end,
+            dir = function(path)
+                local names = {}
+                for name in sh("ls -1A '" .. path .. "' 2>/dev/null"):gmatch("[^\n]+") do names[#names + 1] = name end
+                local i = 0
+                return function() i = i + 1 return names[i] end, {}
+            end,
+            mkdir = function(path) os.execute("mkdir -p '" .. path .. "'") return true end,
         },
         ["apps/reader/readerui"] = { showReader = function(_, file) W.opened[#W.opened + 1] = file end },
         ["socket.http"] = { request = request },
@@ -229,7 +252,15 @@ function W.boot(opts)
     opts = opts or {}
     for _, m in ipairs({ "main", "zmsync_store", "zmsync_vision", "zmsync_morning" }) do package.loaded[m] = nil end
     install()
-    local ZmSync = require("main")
+    -- opts.root: a copy of the plugin folder, started the way KOReader starts it.
+    local ZmSync
+    if opts.root then
+        W.path = W.path or package.path
+        package.path = opts.root .. "?.lua;" .. W.path
+        ZmSync = dofile(opts.root .. "main.lua")
+    else
+        ZmSync = require("main")
+    end
     W.ZmSync = ZmSync
     local ui = { menu = { registerToMainMenu = function() end }, document = opts.document, saveSettings = function() end }
     W.plugin = ZmSync:new{ ui = ui }

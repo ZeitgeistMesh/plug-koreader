@@ -152,7 +152,7 @@ func (a *app) serveAddon(w http.ResponseWriter, r *http.Request) {
 		}})
 	}
 	fmt.Fprint(w, webui.SimpleTable([]string{"Device", "Where KOReader lives"}, rows))
-	fmt.Fprint(w, `<p class="muted">Then restart KOReader — plugins are loaded once at startup, so it will not appear until you do.</p></div>`)
+	fmt.Fprint(w, `<p class="muted">Then restart KOReader — plugins are loaded once at startup, so it will not appear until you do.</p><p class="muted">Later versions can be fetched on the reader itself: <strong>Tools → Zeitgeist → Update addon</strong>. The version before is kept, and the same menu goes back to it.</p></div>`)
 
 	fmt.Fprint(w, `<div class="card"><h3>2. Pair it</h3>`)
 	fmt.Fprint(w, `<ol><li>On this screen, open <a href="/pair">Pair a device</a> and note the six-character code.</li>`)
@@ -164,7 +164,7 @@ func (a *app) serveAddon(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprint(w, `<p class="muted">KOReader's own reading statistics: which book, which page, when you started and for how long. It opens that database <strong>read-only</strong> and never writes to it.</p>`)
 	fmt.Fprint(w, `<p class="muted">It also reports which KOReader version and which statistics schema it found, because that has changed between releases — that is how this server knows it is reading your device correctly rather than silently finding nothing.</p>`)
 	fmt.Fprint(w, webui.ButtonRow(
-		webui.IconTextButton("fa-regular fa-file-code", "Read main.lua", webui.BtnOpts{Kind: "secondary", Href: "/addon/file/main.lua"}),
+		webui.IconTextButton("fa-regular fa-file-code", "Read the plugin", webui.BtnOpts{Kind: "secondary", Href: "/addon/file/zmsync_core.lua"}),
 		webui.IconTextButton("fa-regular fa-file-code", "Read _meta.lua", webui.BtnOpts{Kind: "secondary", Href: "/addon/file/_meta.lua"})))
 	fmt.Fprint(w, `</div>`)
 	p.End(w)

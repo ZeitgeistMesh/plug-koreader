@@ -356,7 +356,7 @@ func TestTheAddonArchiveContainsThePluginDirectory(t *testing.T) {
 func TestThePluginSourceCanBeReadWithoutDownloading(t *testing.T) {
 	a := testApp()
 	rec := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodGet, "/addon/file/main.lua", nil)
+	r := httptest.NewRequest(http.MethodGet, "/addon/file/zmsync_core.lua", nil)
 	r.Header.Set("Remote-Email", "reader@zm.is")
 	r.Header.Set("Remote-Groups", "plug_reader")
 	a.serveAddonFile(rec, r)
