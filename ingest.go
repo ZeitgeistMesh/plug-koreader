@@ -254,6 +254,11 @@ func (a *app) serveIngest(w http.ResponseWriter, r *http.Request) {
 	if res.AnnotationsNew+res.AnnotationsUpdated > 0 {
 		a.emitAnnotationsChanged(dev.Account, tk.Workspace)
 	}
+	// New reading is news to Habits, which ticks a reading habit from it (readingchanged.go). The person is the paired
+	// token's own, never a name the request sends.
+	if res.ReadingNew > 0 {
+		a.emitReadingChanged(tk.Subject, tk.Workspace)
+	}
 
 	// What the device told us about itself. Recorded on EVERY sync rather than once:
 	// a firmware upgrade changes the statistics schema underneath us, and the first

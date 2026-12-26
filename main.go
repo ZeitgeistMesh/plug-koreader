@@ -28,6 +28,8 @@ import (
 type app struct {
 	items     dblib.DocStore[Book]
 	item      *resource.Resource[Book]
+	// test seam for emitReadingChanged (readingchanged.go)
+	readingSaid func(subject, workspace string)
 	rt        *plugrun.Runtime
 	publicURL string
 	webGroup  string
