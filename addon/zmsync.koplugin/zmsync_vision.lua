@@ -57,6 +57,7 @@ local VerticalGroup = require("ui/widget/verticalgroup")
 local VerticalSpan = require("ui/widget/verticalspan")
 local DataStorage = require("datastorage")
 local _ = require("gettext")
+local store = require("zmsync_store")
 local T = require("ffi/util").template
 
 local Screen = Device.screen
@@ -142,7 +143,7 @@ function ZmSync:visionDays()
 end
 
 function ZmSync:visionDeckStore()
-    if not self._deck_store then self._deck_store = LuaSettings:open(DECK_FILE) end
+    if not self._deck_store then self._deck_store = store.atomic(LuaSettings:open(DECK_FILE)) end
     return self._deck_store
 end
 
@@ -780,7 +781,7 @@ function ZmSync:gradeBlock(s, i, grade)
     s.pos = s.pos + #s.blocks
     if s.pos > #s.cards then
         self:endVisionSession(s)
-        UIManager:show(InfoMessage:new{ text = _("All done"), timeout = 4 })
+        if not s.on_end then UIManager:show(InfoMessage:new{ text = _("All done"), timeout = 4 }) end
         return
     end
     self:showVisionScreen(s)
@@ -792,6 +793,11 @@ function ZmSync:endVisionSession(s)
     if s.ended then return end
     s.ended = true
     if s.screen then UIManager:close(s.screen) end
+    if s.on_end then
+        -- The morning procedure: it goes on to its own next step, and the grades go with its sync.
+        s.on_end()
+        return
+    end
     self:showVisionCategories()
     UIManager:scheduleIn(0.5, function()
         if self:flushGrades() > 0 and self._vision_menu then

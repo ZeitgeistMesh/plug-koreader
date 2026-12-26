@@ -35,6 +35,7 @@ local UIManager = require("ui/uimanager")
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
 local LuaSettings = require("luasettings")
 local logger = require("logger")
+local store = require("zmsync_store")
 local md5 = require("ffi/sha2").md5
 local _ = require("gettext")
 local T = require("ffi/util").template
@@ -66,9 +67,10 @@ local PAGE_BUDGET = 200
 
 
 function ZmSync:init()
-    self.settings = LuaSettings:open(SETTINGS_FILE)
+    self.settings = store.atomic(LuaSettings:open(SETTINGS_FILE))
     self.ui.menu:registerToMainMenu(self)
     self:onDispatcherRegisterActions()
+    self:morningInit()
 end
 
 function ZmSync:onDispatcherRegisterActions()
@@ -81,6 +83,7 @@ function ZmSync:addToMainMenu(menu_items)
         text = _("Zeitgeist"),
         sorting_hint = "tools",
         sub_item_table = {
+            self:morningMenu(),
             {
                 text_func = function()
                     if self:isPaired() then
@@ -1007,6 +1010,7 @@ function ZmSync:syncMessage(res, annotations, book, events, schema, captureRepor
     return table.concat(lines, "\n\n"), oneLine
 end
 
+-- syncNow returns true when the server took the batch.
 function ZmSync:syncNow(interactive, continuing, origin)
     if not self:isPaired() then
         if interactive then
@@ -1059,7 +1063,7 @@ function ZmSync:syncNow(interactive, continuing, origin)
         if interactive then
             UIManager:show(InfoMessage:new{ text = T(_("Sync failed: %1"), res or _("no reply")) })
         end
-        return
+        return false
     end
 
     -- THE CURSOR MOVES TO WHAT THE SERVER ACKNOWLEDGED. Never to the largest row we
@@ -1074,7 +1078,9 @@ function ZmSync:syncNow(interactive, continuing, origin)
     -- history. Holding the floor HERE is what lets the server stay honest about what one
     -- batch actually proved; the alternative, a server-side maximum over everything
     -- stored, is what silently skipped ~16,000 rows of this reader's history.
-    self:afterPosition(book, sentPosition, res)
+    -- Not during the morning procedure: its "go there?" question would sit on the sleep screen.
+    -- The next ordinary sync asks it.
+    if origin ~= "morning" then self:afterPosition(book, sentPosition, res) end
     local ack = tonumber(res.high_water)
     if ack and ack > (tonumber(self.settings:readSetting("high_water")) or 0) then
         self.settings:saveSetting("high_water", ack)
@@ -1109,8 +1115,10 @@ function ZmSync:syncNow(interactive, continuing, origin)
     -- KEEP PAGING ON THE READING COUNT, not on #events — the annotations appended above
     -- would otherwise make a short final batch look full and recurse for ever.
     if #events - #annotations >= BATCH then
-        self:syncNow(false, true, origin)
+        if not self:syncNow(false, true, origin) then return false end
     end
+    if not continuing then self:morningPrepare() end
+    return true
 end
 
 -- ── plumbing ─────────────────────────────────────────────────────────────────
@@ -1177,7 +1185,7 @@ function ZmSync:post(path, body, token)
     -- connection's error landed in `_` and was thrown away. The empty sink then decoded
     -- to nil WITHOUT raising, and post returned true, nil — which crashed syncNow on
     -- `res.high_water` the first time the reader's wifi went away mid-sync.
-    socketutil:set_timeout(10, 60)
+    socketutil:set_timeout(10, ZmSync.morning_busy and 30 or 60)
     local ok, r, code, _headers, status = pcall(function()
         return http.request{
             url = url, method = "POST", headers = headers,
@@ -1243,12 +1251,15 @@ end
 -- ── Vision cards ─────────────────────────────────────────────────────────────
 -- The review screens, the stored deck and the grade buffer live in zmsync_vision.lua.
 require("zmsync_vision")(ZmSync)
+-- The morning procedure (read, cards, next, sync, sleep) lives in zmsync_morning.lua.
+require("zmsync_morning")(ZmSync)
 
 -- A NETWORK-AWARE SYNC. An e-reader is offline most of the time, and that is the
 -- normal state rather than an error; the moment wifi comes up is the one moment a
 -- sync is certain to be able to work.
 function ZmSync:onNetworkConnected()
-    if self:isPaired() then
+    -- The morning procedure turns wifi on itself and runs its own sync.
+    if self:isPaired() and not ZmSync.morning_busy then
         self:syncNow(false, false, "automatic")
         -- Grades given while offline go now, in the order they were given.
         self:flushGrades()
