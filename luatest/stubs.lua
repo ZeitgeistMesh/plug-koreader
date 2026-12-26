@@ -101,8 +101,14 @@ local function install()
     function UIManager:unschedule(fn)
         for i = #tasks, 1, -1 do if tasks[i].fn == fn then table.remove(tasks, i) end end
     end
-    function UIManager:show(w) ui_stack[#ui_stack + 1] = w end
+    -- as KOReader's: closing frees what a widget drew with, so showing it again without building
+    -- it anew would crash the reader
+    function UIManager:show(w)
+        assert(not (w[1] and w[1].freed), "a closed widget was shown again without being rebuilt")
+        ui_stack[#ui_stack + 1] = w
+    end
     function UIManager:close(w)
+        if w[1] then w[1].freed = true end
         for i = #ui_stack, 1, -1 do
             if ui_stack[i] == w then table.remove(ui_stack, i) end
         end

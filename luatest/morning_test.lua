@@ -145,6 +145,7 @@ test("the whole morning with a network", function()
     eq(W.asleep.type, "cover", "the setting is never changed")
     eq(W.asleep.message, true)
     eq(W.asleep.top, W.morning())
+    eq(W.morning().status, "Synced.", "no countdown left on the sleeping screen")
     W.UI:suspend()
     eq(W.asleep.drawn, "cover", "the next sleep has the reader's own screen")
     W.UI.suspends = 1

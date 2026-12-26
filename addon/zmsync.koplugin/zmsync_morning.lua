@@ -339,7 +339,9 @@ local function startRead(st, minutes)
     schedule(st)
     openBook()
     UIManager:show(InfoMessage:new{
-        text = T(_("Good morning. Read for %1 minutes; your cards come after.\nTo stop: Tools > Zeitgeist > Morning."), tostring(minutes)),
+        text = (minutes == 1 and _("Good morning. Read for 1 minute; your cards come after.")
+            or T(_("Good morning. Read for %1 minutes; your cards come after."), tostring(minutes)))
+            .. "\n" .. _("To stop: Tools > Zeitgeist > Morning."),
         timeout = 6,
     })
 end
@@ -444,9 +446,12 @@ end
 local function goToSleep()
     if not flow or flow.cancelled then return end
     keepCardWhileAsleep()
-    -- Back on top, above anything the network put up.
+    -- Back on top, above anything the network put up. Closing frees what the card was drawn with,
+    -- so it is built anew: shown again as it was, KOReader crashes.
     if screen then
         UIManager:close(screen)
+        screen.status = flow.said -- this stays on the screen all the while it sleeps: no countdown on it
+        screen:build()
         UIManager:show(screen)
     end
     UIManager:suspend()
@@ -466,6 +471,7 @@ local function syncEnded(synced)
         UIManager:allowStandby()
     end
     local said = synced and _("Synced.") or _("Not synced. It all goes at the next sync.")
+    f.said = said
     if f.cancelled then
         setStatus(said .. " " .. _("Staying awake."))
         return
