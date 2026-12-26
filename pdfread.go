@@ -10,7 +10,7 @@ package main
 // the text does not reflow or change size, and a scanned PDF with no text in it has nothing to
 // select, so it can be read but not quoted.
 //
-// pdf.js is a pinned, versioned file from cdnjs; if it cannot load, the page says so and offers the
+// pdf.js is our own pinned copy (pdfjs.go); if it cannot load, the page says so and offers the
 // download, rather than an empty box.
 
 import (
@@ -25,12 +25,6 @@ import (
 
 	"xf/controller/pkg/dblib"
 	"xf/controller/pkg/webui"
-)
-
-const (
-	pdfJSVersion = "3.11.174"
-	pdfJSURL     = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/" + pdfJSVersion + "/pdf.min.js"
-	pdfWorkerURL = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/" + pdfJSVersion + "/pdf.worker.min.js"
 )
 
 // pdfFile is the PDF of a catalog entry, with the index the file cache names it by.
@@ -79,7 +73,9 @@ const readerPDFCSS = `
 // e4ea35b: an 808px page in a 759px area). A change of more than a pixel redraws the page.
 const readerPDFJS = `<script>
 (function(){
-var t=document.getElementById('rd-text');if(!t||!window.pdfjsLib){var m=document.getElementById('rd-pdfmsg');if(m)m.hidden=false;return;}
+var t=document.getElementById('rd-text');if(!t)return;
+function missing(){var m=document.getElementById('rd-pdfmsg');if(m)m.hidden=false;}
+import(t.dataset.lib).then(function(pdfjsLib){
 var d=t.dataset,box=document.getElementById('rd-pdfpage'),pos=document.getElementById('rd-pos'),st=document.getElementById('rd-status'),qb=document.getElementById('rd-quote');
 var prev=document.getElementById('rd-prev'),next=document.getElementById('rd-next'),toc=document.getElementById('rd-toc'),msg=document.getElementById('rd-pdfmsg');
 function fit(){var s=document.getElementById('rd-shell');if(!s)return;s.style.setProperty('--rd-chrome','0px');
@@ -109,7 +105,7 @@ var cv=document.createElement('canvas');cv.width=sz.pw;cv.height=sz.ph;cv.style.
 var tl=document.createElement('div');tl.className='rd-textlayer';tl.style.setProperty('--scale-factor',vp.scale);
 return pg.render({canvasContext:cv.getContext('2d'),viewport:vp,intent:document.hidden?'print':'display',transform:r!==1?[r,0,0,r,0,0]:null}).promise.then(function(){
 if(my!==token)return;box.replaceChildren(cv,tl);
-return pg.getTextContent().then(function(tc){if(my!==token)return;pdfjsLib.renderTextLayer({textContentSource:tc,container:tl,viewport:vp,textDivs:[]});});
+return pg.getTextContent().then(function(tc){if(my!==token)return;return new pdfjsLib.TextLayer({textContentSource:tc,container:tl,viewport:vp}).render();});
 }).then(function(){if(my!==token)return;t.scrollTop=wantFrac*room();show(now());if(!opened){opened=true;lastKey=cur+':'+now().toFixed(3);}else send();});
 }).catch(function(){if(my===token)fail();});}
 function go(n,frac){if(n<0||n>=N)return;cur=n;t.dataset.chapter=String(n);t.dataset.chaptertitle=d.pagelabel.replace('{n}',String(n+1));draw(n,frac||0);show(frac||0);
@@ -130,7 +126,7 @@ a.addEventListener('click',function(e){e.preventDefault();pageOf(it.dest).then(f
 function pageOf(dest){if(!dest)return Promise.resolve(-1);
 var p=typeof dest==='string'?doc.getDestination(dest):Promise.resolve(dest);
 return p.then(function(a){if(!a)return -1;var ref=a[0];return typeof ref==='object'?doc.getPageIndex(ref):ref;}).catch(function(){return -1;});}
-pdfjsLib.getDocument({url:d.fileUrl}).promise.then(function(pdf){
+pdfjsLib.getDocument({url:d.fileUrl,isEvalSupported:false}).promise.then(function(pdf){
 doc=pdf;N=pdf.numPages;var start=parseInt(d.page,10),frac=parseFloat(d.frac)||0;
 if(isNaN(start)||start<0){var p=parseFloat(d.percent)||0;var x=p/100*N;start=Math.min(Math.floor(x),N-1);frac=x-Math.floor(x);}
 if(start>=N){start=N-1;frac=0;}
@@ -148,6 +144,7 @@ qb.addEventListener('mousedown',function(e){e.preventDefault();});
 qb.addEventListener('click',function(){var text=sel;if(!text)return;
 post(d.highlightUrl,{book:d.book,text:text,chapter:t.dataset.chaptertitle,title:d.title,authors:d.authors}).then(function(r){
 st.textContent=r.ok?d.saved:d.failed;if(r.ok){window.getSelection().removeAllRanges();qb.classList.remove('on');}}).catch(function(){st.textContent=d.failed;});});
+}).catch(missing);
 })();
 </script>`
 
@@ -188,7 +185,7 @@ func (a *app) servePDFRead(w http.ResponseWriter, r *http.Request, tk dblib.Tena
 	attrs := map[string]string{
 		"book": md5, "chapter": "0", "title": e.Title, "authors": e.Authors, "chaptertitle": fill(ui.PdfPage, "n", "1"),
 		"page": page, "frac": fmt.Sprintf("%.4f", frac), "percent": fmt.Sprintf("%.2f", percent),
-		"file-url": fileURL, "worker": pdfWorkerURL, "pagelabel": ui.PdfPage,
+		"file-url": fileURL, "lib": pdfJSURL, "worker": pdfWorkerURL, "pagelabel": ui.PdfPage,
 		"progress-url": booksPath + "/read/progress", "highlight-url": booksPath + "/read/highlight",
 		"pctlabel": ui.PercentRead, "saved": ui.QuoteSaved, "failed": ui.QuoteFailed,
 	}
@@ -209,7 +206,6 @@ func (a *app) servePDFRead(w http.ResponseWriter, r *http.Request, tk dblib.Tena
 		da.String(), html.EscapeString(ui.PdfCantDraw), html.EscapeString(fileURL), html.EscapeString(strings.ToUpper(fileExt("application/pdf"))), html.EscapeString(ui.PdfLoading))
 	fmt.Fprintf(w, `<div class="rd-quote" id="rd-quote">%s</div>`,
 		webui.IconTextButton("fa-solid fa-quote-left", ui.SaveQuote, webui.BtnOpts{Kind: "primary", Type: "button"}))
-	fmt.Fprintf(w, `<script src="%s" onerror="var m=document.getElementById('rd-pdfmsg');if(m)m.hidden=false"></script>`, pdfJSURL)
 	fmt.Fprint(w, fullStrip(), readerPDFJS, `</div>`, readerFullJS)
 	p.End(w)
 }

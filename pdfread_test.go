@@ -35,17 +35,16 @@ func TestAPDFOpensInTheSameReaderPage(t *testing.T) {
 	for _, want := range []string{
 		`id="rd-shell"`, `class="rd-bar"`, `id="rd-prev"`, `id="rd-next"`, `id="rd-pos"`, `id="rd-toc"`, `id="rd-text"`, `id="rd-quote"`,
 		`data-book="`, `data-progress-url="/books/read/progress"`, `data-highlight-url="/books/read/highlight"`,
-		`data-file-url="/books/file?id=` + key + `&amp;f=0"`, "pdf.js/" + pdfJSVersion + "/pdf.min.js", ui.PdfCantDraw, ui.ContentsHeading, ui.Prev, ui.Next,
+		`data-file-url="/books/file?id=` + key + `&amp;f=0"`, `data-lib="`+pdfJSURL+`"`, ui.PdfCantDraw, ui.ContentsHeading, ui.Prev, ui.Next,
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("the PDF reader page lacks %q", want)
 		}
 	}
-	// One pinned script from cdnjs and nothing else outside the origin.
-	if n := strings.Count(page, "https://cdnjs.cloudflare.com/"); n != 2 { // the script and the worker
-		t.Errorf("cdnjs is named %d times, want the script and the worker only", n)
+	// pdf.js is our own copy: the page takes no script from another host.
+	if strings.Contains(page, "cdnjs.cloudflare.com") {
+		t.Error("the PDF page still loads from cdnjs")
 	}
-
 	// The library offers Read for it, to the same address an EPUB has.
 	row := libraryRow(libBook{Entry: &e})
 	if h := string(row["formats"]); !strings.Contains(h, booksPath+"/read?id="+key) {

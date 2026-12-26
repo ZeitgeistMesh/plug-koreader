@@ -205,6 +205,7 @@ func main() {
 			// book, is /reading.
 			mux.HandleFunc(booksPath, a.serveLibrary)
 			mux.HandleFunc(booksPath+"/file", a.serveBookFile)
+			mux.HandleFunc(pdfJSPath, servePDFJS)
 			mux.HandleFunc(booksPath+"/cover", a.serveBookCover)
 			mux.HandleFunc(booksPath+"/read", a.serveBookRead)
 			mux.HandleFunc(booksPath+"/read/res", a.serveBookRes)
