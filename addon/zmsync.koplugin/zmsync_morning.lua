@@ -18,10 +18,12 @@ THE STEPS, and the way out of each:
 ONE FAILURE MUST NEVER KEEP ANYBODY OUT OF THE BOOK: every entry point is guarded, and an error
 ends the procedure quietly, putting back anything it changed.
 
-WHAT IT CHANGES AND PUTS BACK. To keep the "next" card on the screen while asleep, the sleep
-screen is set to "leave the screen as it is" just before sleeping, and set back as soon as the
-reader has gone to sleep (or at the next start, should the power have gone first). Wifi is turned
-off again only if this turned it on. Both are written down BEFORE they are changed.
+THE SLEEP SCREEN SETTING IS NEVER CHANGED. To keep the "next" card on the screen while asleep,
+KOReader's Screensaver:show is wrapped, in memory, for that one sleep only, to leave the screen as
+it is. Nothing is written, so there is nothing to put back: a power cut, or the plugin being
+switched off or removed, leaves the reader's own sleep screen as it was.
+
+WIFI is turned off again only if this turned it on, which is written down BEFORE it is changed.
 
 TIME. Deadlines are wall-clock times, because KOReader's timers stop while the reader sleeps. The
 hours of the morning and the date are the reader's own clock and time zone: a reader set to the
@@ -143,30 +145,29 @@ end
 
 -- ── putting things back ──────────────────────────────────────────────────────
 
-local function restoreSleepScreen(st)
-    local s = st.screensaver
-    if not s then return end
-    for key, v in pairs(s) do
-        if v.had then
-            G_reader_settings:saveSetting(key, v.value)
-        else
-            G_reader_settings:delSetting(key)
-        end
+-- The replaced Screensaver.show, while the next sleep is to keep the card.
+local ownShow
+
+local function letSleepScreenBe()
+    if ownShow then
+        require("ui/screensaver").show = ownShow
+        ownShow = nil
     end
-    G_reader_settings:flush()
-    st.screensaver = nil
-    saveState(st)
 end
 
-local function keepScreenWhileAsleep(st)
-    local s = {}
-    for _i, key in ipairs({ "screensaver_type", "screensaver_show_message" }) do
-        s[key] = { had = G_reader_settings:has(key), value = G_reader_settings:readSetting(key) }
+-- keepCardWhileAsleep makes the next sleep, and only that one, leave the screen as it is. show() still
+-- runs (it is what tells the reader it is asleep, so the power button wakes it); only what it was
+-- told to draw, held in memory since setup(), is set aside.
+local function keepCardWhileAsleep()
+    letSleepScreenBe()
+    local saver = require("ui/screensaver")
+    local show = saver.show
+    ownShow = show
+    saver.show = function(self, ...)
+        letSleepScreenBe()
+        self.screensaver_type, self.show_message, self.overlay_message = "disable", false, nil
+        return show(self, ...)
     end
-    st.screensaver = s
-    saveState(st)
-    G_reader_settings:saveSetting("screensaver_type", "disable")
-    G_reader_settings:saveSetting("screensaver_show_message", false)
 end
 
 local function network()
@@ -259,6 +260,7 @@ function MorningScreen:onClose()
 end
 
 local function closeScreen()
+    letSleepScreenBe()
     if screen then
         local s = screen
         screen = nil
@@ -300,7 +302,6 @@ local function finish()
     local st = loadState()
     st.date, st.step = today(), "done"
     pcall(restoreWifi, st)
-    pcall(restoreSleepScreen, st)
     saveState(st)
 end
 
@@ -435,14 +436,14 @@ local function cancelSleep()
     if not flow or flow.cancelled then return end
     if now() - flow.shown < TAP_GRACE then return end
     flow.cancelled = true
+    letSleepScreenBe()
     UIManager:unschedule(flow.sleep)
     if flow.synced ~= nil then setStatus(_("Staying awake.")) end
 end
 
 local function goToSleep()
     if not flow or flow.cancelled then return end
-    local st = loadState()
-    keepScreenWhileAsleep(st)
+    keepCardWhileAsleep()
     -- Back on top, above anything the network put up.
     if screen then
         UIManager:close(screen)
@@ -474,9 +475,12 @@ local function syncEnded(synced)
 end
 
 local function runSync()
-    cur:flushGrades()
-    -- quiet: no dialogs over the card, and shorter time limits.
-    syncEnded(cur:syncNow(false, false, "morning") == true)
+    -- The reading goes FIRST and the grades after it, so that the server holds the morning in the
+    -- order it happened. With no answer to the reading, the grades wait for the next sync, which
+    -- sends them in the same order.
+    local synced = cur:syncNow(false, false, "morning") == true
+    if synced then cur:flushGrades() end
+    syncEnded(synced)
 end
 
 local function poll()
@@ -611,7 +615,6 @@ function ZmSync:morningInit()
     cur = self
     guard(function()
         local st = loadState()
-        if st.screensaver then restoreSleepScreen(st) end
         if st.wifi and not (flow and flow.synced == nil) then restoreWifi(st) end
         UIManager:nextTick(function() self:morningStart() end)
     end)()
@@ -624,13 +627,11 @@ end
 function ZmSync:onResume()
     cur = self
     guard(function()
-        local st = loadState()
-        restoreSleepScreen(st)
+        letSleepScreenBe()
         self:morningStart()
     end)()
 end
 
--- Suspend is sent after the sleep screen has been drawn, so its setting can go back at once.
 function ZmSync:onSuspend()
     guard(function()
         if flow and flow.synced == nil then
@@ -639,9 +640,8 @@ function ZmSync:onSuspend()
             unschedule()
             if flow then flow.cancelled = true end
         end
-        local st = loadState()
-        restoreSleepScreen(st)
-        restoreWifi(st)
+        letSleepScreenBe()
+        restoreWifi(loadState())
     end)()
 end
 

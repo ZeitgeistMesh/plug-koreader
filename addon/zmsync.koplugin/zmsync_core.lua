@@ -1021,6 +1021,12 @@ function ZmSync:syncNow(interactive, continuing, origin)
         end
         return
     end
+    -- KOReader's statistics keeps the latest page times in memory until the book's settings are
+    -- saved, so save them BEFORE reading the database: otherwise the reading just done waits for
+    -- the next sync, and the morning's cards arrive ahead of the reading that came before them.
+    if not continuing and self.ui and self.ui.document then
+        pcall(function() self.ui:saveSettings() end)
+    end
     local since = self.settings:readSetting("high_water") or 0
     local events, schema = self:collect(since)
 

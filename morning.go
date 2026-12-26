@@ -428,7 +428,7 @@ func matchDay(s MorningSettings, byID map[string]habitRow, date string, day []da
 		}
 	}
 	for i := from + 1; i < len(day); i++ {
-		if usable(i) && !byID[day[i].id].vision() && day[i].at != "" {
+		if usable(i) && !byID[day[i].id].vision() {
 			out.Next = step(day[i])
 			break
 		}

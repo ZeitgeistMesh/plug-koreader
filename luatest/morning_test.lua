@@ -140,11 +140,14 @@ test("the whole morning with a network", function()
     eq(W.net.wifi, false, "wifi off again")
     eq(G_reader_settings:readSetting("wifi_was_on"), false, "and not restored after sleep")
     eq(W.UI.suspends, 1, "asleep")
-    eq(W.asleep.type, "disable", "the card stays on the sleep screen")
-    eq(W.asleep.message, false)
+    eq(W.asleep.drawn, nil, "nothing is drawn over the card")
+    eq(W.asleep.mode, true, "but the reader knows it is asleep")
+    eq(W.asleep.type, "cover", "the setting is never changed")
+    eq(W.asleep.message, true)
     eq(W.asleep.top, W.morning())
-    eq(G_reader_settings:readSetting("screensaver_type"), "cover", "put back")
-    eq(G_reader_settings:readSetting("screensaver_show_message"), true)
+    W.UI:suspend()
+    eq(W.asleep.drawn, "cover", "the next sleep has the reader's own screen")
+    W.UI.suspends = 1
     eq(W.UI.prevented, 0, "standby released")
     local n = #W.requests
     W.plugin:onResume()
@@ -292,21 +295,65 @@ test("power lost while waiting to sync: the next start finishes it", function()
     eq(state().step, "done")
 end)
 
-test("power lost with the sleep screen changed: the next start puts it back", function()
-    prepared(at(7))
+test("power lost during the sync: the next start puts wifi back", function()
+    prepared(at(5))
     local store = require("zmsync_store")
-    local st = state()
-    st.step = "done"
-    st.screensaver = { screensaver_type = { had = true, value = "cover" }, screensaver_show_message = { had = false } }
-    st.wifi = { was_on = false, was_flag = false }
-    store.save(STATE, st)
-    G_reader_settings:saveSetting("screensaver_type", "disable")
+    store.save(STATE, { date = "2027-03-01", step = "done", wifi = { was_on = false, was_flag = false } })
     G_reader_settings:makeTrue("wifi_was_on")
     W.net.wifi = true
     W.boot()
-    eq(G_reader_settings:readSetting("screensaver_type"), "cover")
-    eq(G_reader_settings:has("screensaver_show_message"), false)
     eq(G_reader_settings:readSetting("wifi_was_on"), false)
+    eq(W.net.wifi, false)
+end)
+
+test("staying awake leaves the next sleep alone", function()
+    prepared(at(7))
+    W.server = server()
+    W.net.comes_up_after = 2
+    to_next()
+    W.run(8)
+    W.touch()
+    W.UI:suspend()
+    eq(W.asleep.drawn, "cover")
+end)
+
+test("the reading is saved and sent before the grades", function()
+    prepared(at(7), 3, nil, { document = {} })
+    W.server = server()
+    W.net.comes_up_after = 2
+    local order = {}
+    W.plugin.ui.saveSettings = function() order[#order + 1] = "save" end
+    W.plugin.collect = function() order[#order + 1] = "read" return {}, "s" end
+    W.run(25 * 60)
+    W.button("5 min").callback()
+    grade_all()
+    W.run(30)
+    eq(order[1], "save", "statistics written first")
+    eq(order[2], "read")
+    local paths = {}
+    for _, r in ipairs(W.requests) do
+        if r.path == "/api/ingest" or r.path == "/api/vision/grade" then paths[#paths + 1] = r.path end
+    end
+    eq(paths[1], "/api/ingest")
+    eq(paths[2], "/api/vision/grade")
+    eq(#graded, 3)
+end)
+
+test("the reading refused: the grades wait with it", function()
+    prepared(at(7))
+    local good = server()
+    W.server = function(method, path, body)
+        if path == "/api/ingest" then return 502, { message = "no" } end
+        return good(method, path, body)
+    end
+    W.net.wifi, W.net.connected = true, true
+    W.run(25 * 60)
+    W.button("5 min").callback()
+    grade_all()
+    W.run(30)
+    eq(#graded, 0)
+    eq(W.plugin:pendingGrades(), 3)
+    eq(W.UI.suspends, 1, "and it still sleeps")
 end)
 
 test("a wrong clock starts nothing", function()

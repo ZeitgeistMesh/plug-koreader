@@ -4,15 +4,48 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
-func TestTheAddonPackageNeedsAPairedDevice(t *testing.T) {
-	a := testApp()
-	rec := httptest.NewRecorder()
-	a.serveAddonPackage(rec, httptest.NewRequest(http.MethodGet, "/api/addon", nil))
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("status %d for an unpaired caller", rec.Code)
+// The two routes the morning work added to the device paths: each answers a paired e-reader, and
+// gives NOTHING to a call without a token, with a made-up one, with a revoked one, or for a revoked
+// device. The edge passes these paths straight to the plug, so this is the only check there is.
+func TestTheNewDeviceRoutesGiveNothingWithoutALiveToken(t *testing.T) {
+	routes := map[string]func(a *app) http.HandlerFunc{
+		"/api/morning": func(a *app) http.HandlerFunc { return a.serveMorningPacket },
+		"/api/addon":   func(a *app) http.HandlerFunc { return a.serveAddonPackage },
+	}
+	for path, handler := range routes {
+		a := morningApp(t, morningFixture(), on(nil))
+		dev, token, tk := pairedDevice(t, a)
+		call := func(method, bearer string) *httptest.ResponseRecorder {
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(method, path, nil)
+			if bearer != "" {
+				r.Header.Set("Authorization", "Bearer "+bearer)
+			}
+			r.Header.Set("Remote-Email", "reader@zm.is") // a forged identity counts for nothing
+			handler(a)(w, r)
+			return w
+		}
+		refused := func(what string, w *httptest.ResponseRecorder) {
+			t.Helper()
+			body := w.Body.String()
+			if w.Code != http.StatusUnauthorized || strings.Contains(body, `"files"`) || strings.Contains(body, `"days"`) || strings.Contains(body, `"ok":true`) {
+				t.Errorf("%s, %s: %d %s", path, what, w.Code, body)
+			}
+		}
+		if w := call(http.MethodGet, token); w.Code != http.StatusOK {
+			t.Fatalf("%s with a paired token: %d %s", path, w.Code, w.Body)
+		}
+		if w := call(http.MethodPost, token); w.Code != http.StatusMethodNotAllowed {
+			t.Errorf("%s by POST: %d", path, w.Code)
+		}
+		refused("no token", call(http.MethodGet, ""))
+		refused("a made-up token", call(http.MethodGet, "kor_0000000000000000000000000000"))
+		a.revokeDevice(httptest.NewRequest(http.MethodPost, "/pair", nil), tk, dev.ID)
+		refused("a revoked token", call(http.MethodGet, token))
 	}
 }
 

@@ -115,7 +115,11 @@ local function install()
     UIManager.event_hook = { registerWidget = function(_, _name, w) hooks[w] = true end }
     function UIManager:suspend()
         self.suspends = self.suspends + 1
-        W.asleep = { type = G_reader_settings:readSetting("screensaver_type"),
+        W.device.screen_saver_mode = false
+        W.saver:setup()
+        W.saver:show()
+        W.asleep = { drawn = W.saver.drawn, mode = W.device.screen_saver_mode,
+                     type = G_reader_settings:readSetting("screensaver_type"),
                      message = G_reader_settings:readSetting("screensaver_show_message"), top = ui_stack[#ui_stack] }
         W.plugin:onSuspend()
     end
@@ -165,7 +169,25 @@ local function install()
         return 1, code, {}, "HTTP/1.1 " .. code
     end
 
+    -- as KOReader's: setup() copies the settings, show() marks the reader asleep and draws
+    local Saver = {}
+    function Saver:setup()
+        self.screensaver_type = G_reader_settings:readSetting("screensaver_type")
+        self.show_message = G_reader_settings:readSetting("screensaver_show_message")
+    end
+    function Saver:show()
+        W.device.screen_saver_mode = true
+        self.drawn = nil
+        if self.screensaver_type == "disable" and not self.show_message then return end
+        self.drawn = self.screensaver_type
+    end
+    W.saver = Saver
+    W.device = { model = "Test", screen = { getWidth = function() return 1264 end, getHeight = function() return 1680 end,
+        scaleBySize = function(_, n) return n end }, hasKeys = function() return false end,
+        isTouchDevice = function() return true end, input = { group = {} } }
+
     local preload = {
+        ["ui/screensaver"] = Saver,
         ["ffi/blitbuffer"] = { COLOR_WHITE = 0, COLOR_BLACK = 1, COLOR_DARK_GRAY = 2 },
         ["ui/widget/buttontable"] = widgetClass("buttons"),
         ["ui/widget/confirmbox"] = widgetClass("confirm"),
@@ -189,9 +211,7 @@ local function install()
         ["ui/geometry"] = { new = function(_, o) return o end },
         ["ui/size"] = { line = { thick = 2 } },
         ["ui/event"] = { new = function(_, n) return { name = n } end },
-        ["device"] = { model = "Test", screen = { getWidth = function() return 1264 end, getHeight = function() return 1680 end,
-            scaleBySize = function(_, n) return n end }, hasKeys = function() return false end,
-            isTouchDevice = function() return true end, input = { group = {} } },
+        ["device"] = W.device,
         ["dispatcher"] = { registerAction = function() end },
         ["gettext"] = function(s) return s end,
         ["logger"] = { warn = function(...)
