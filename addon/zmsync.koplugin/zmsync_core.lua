@@ -216,7 +216,36 @@ end
 
 -- ── pairing ──────────────────────────────────────────────────────────────────
 
+-- accountKey names whose reading and cards this reader holds: the server and, on it, the account.
+function ZmSync:accountKey(id)
+    if type(id) ~= "string" or not id:match("^%w+$") then return nil end
+    return self:server() .. "|" .. id
+end
+
+-- forgetAccount drops what belongs to the account paired before, so none of it reaches another.
+function ZmSync:forgetAccount()
+    self:morningStop()
+    self:morningForget()
+    for _i, key in ipairs({ "vision_buffer", "vision_done", "last_delivery", "last_result", "addon_latest", "account" }) do
+        self.settings:delSetting(key)
+    end
+    local deck = self:visionDeckStore()
+    deck:delSetting("deck")
+    deck:flush()
+end
+
 function ZmSync:showPairDialog()
+    local n = self:pendingGrades()
+    if n == 0 then return self:askPairCode() end
+    UIManager:show(ConfirmBox:new{
+        text = (n == 1 and _("1 grade has not been sent yet.") or T(_("%1 grades have not been sent yet."), tostring(n)))
+            .. "\n\n" .. _("Pairing with another account or server drops it. To send first, choose Cancel and sync."),
+        ok_text = _("Pair anyway"),
+        ok_callback = function() self:askPairCode() end,
+    })
+end
+
+function ZmSync:askPairCode()
     local dialog
     dialog = InputDialog:new{
         title = _("Pair with Zeitgeist"),
@@ -251,6 +280,11 @@ function ZmSync:pair(code)
         UIManager:show(InfoMessage:new{ text = res.message or _("Pairing failed.") })
         return
     end
+    -- BEFORE the new token is kept. The same account on the same server keeps its grades; anything
+    -- else, or an account that cannot be told, starts clean.
+    local account = self:accountKey(res.account)
+    if not account or account ~= self.settings:readSetting("account") then self:forgetAccount() end
+    self.settings:saveSetting("account", account)
     self.settings:saveSetting("token", res.token)
     self.settings:saveSetting("device_name", res.device_name or self:deviceName())
     self.settings:flush()
@@ -1091,6 +1125,7 @@ function ZmSync:syncNow(interactive, continuing, origin)
     -- The next ordinary sync asks it.
     if origin ~= "morning" then self:afterPosition(book, sentPosition, res) end
     self:noteAddonVersion(res.addon_version)
+    if self:accountKey(res.account) then self.settings:saveSetting("account", self:accountKey(res.account)) end
     local ack = tonumber(res.high_water)
     if ack and ack > (tonumber(self.settings:readSetting("high_water")) or 0) then
         self.settings:saveSetting("high_water", ack)
@@ -1272,9 +1307,9 @@ require("zmsync_update")(ZmSync)
 function ZmSync:onNetworkConnected()
     -- The morning procedure turns wifi on itself and runs its own sync.
     if self:isPaired() and not ZmSync.morning_busy then
-        self:syncNow(false, false, "automatic")
-        -- Grades given while offline go now, in the order they were given.
-        self:flushGrades()
+        -- Grades given while offline go now, in the order they were given, and only after the
+        -- reading: with no answer to that, they wait.
+        if self:syncNow(false, false, "automatic") == true then self:flushGrades() end
     end
 end
 

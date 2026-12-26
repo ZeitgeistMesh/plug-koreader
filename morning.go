@@ -285,6 +285,13 @@ func (a *app) window(ctx context.Context, caller string, s MorningSettings) (str
 		if start == "" || (end != "" && start >= end) {
 			start = defaultWindowStart
 		}
+		// An end set before the usual start: the window is the hours before it, not none at all.
+		if end != "" && start >= end {
+			start = "00:00"
+			if t, err := time.Parse("15:04", end); err == nil && t.Hour() >= windowDefaultHours {
+				start = t.Add(-windowDefaultHours * time.Hour).Format("15:04")
+			}
+		}
 	}
 	if end == "" {
 		t, err := time.Parse("15:04", start)

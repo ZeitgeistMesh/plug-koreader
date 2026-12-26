@@ -89,7 +89,7 @@ local function settingsObject(file, data)
     function s:isTrue(k) return self.data[k] == true end
     function s:makeTrue(k) self.data[k] = true end
     function s:makeFalse(k) self.data[k] = false end
-    function s:flush() end
+    function s:flush() if self.on_flush then self.on_flush() end end
     return s
 end
 
@@ -115,6 +115,7 @@ local function install()
         hooks[w] = nil
     end
     function UIManager:setDirty() end
+    function UIManager:quit() W.quits = (W.quits or 0) + 1 end
     function UIManager:askForRestart(text) W.restart = text end
     function UIManager:preventStandby() self.prevented = self.prevented + 1 end
     function UIManager:allowStandby() self.prevented = self.prevented - 1 end

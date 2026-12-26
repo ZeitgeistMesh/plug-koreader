@@ -7,8 +7,11 @@ matter of those two files, and this loader goes back BY ITSELF when the new vers
   * does not load, or fails while starting; or
   * was started twice without ever staying up for half a minute (KOReader crashed).
 With no "current", the files beside this one run, as they were copied onto the reader. Copying the
-folder onto the reader again also goes back to them: an update remembers, in "base", which copied
-files it was installed over, and is dropped when they are no longer those.
+folder onto the reader again also goes back to them, even when the files are the same: the folder
+carries a file, "copied", which an update removes. (An update also remembers, in "base", which copied
+files it was installed over, and is dropped when they are no longer those.)
+
+A start counts against a new version only when KOReader did not then close in the ordinary way.
 
 Should no version load at all, the menu still has an entry that goes back to those files, and
 KOReader's own plugin manager can switch the plugin off.
@@ -80,11 +83,15 @@ local function load(v)
     end
     class.plugin_root, class.code_dir, class.code_version = ROOT, dir, v
     class.shipped_id = shipped()
+    class.loader_modules = MODULES
     return class
 end
 
 local class
-if version("current") and version("base") ~= shipped() then
+if read("copied") and (read("current") or read("rejected")) then
+    os.remove(ROOT .. "rejected")
+end
+if version("current") and (read("copied") or version("base") ~= shipped()) then
     logger.warn("zmsync: the folder was copied again, so the downloaded version is dropped")
     os.remove(ROOT .. "current")
     os.remove(ROOT .. "previous")
@@ -96,6 +103,14 @@ if version("current") then
         goBack("it did not stay up")
     elseif n then
         write("trial", tostring(n + 1))
+        local trying, quit = version("current"), UIManager.quit
+        UIManager.quit = function(self, code, ...)
+            -- 1 is KOReader giving up; every other way through here was asked for.
+            if code ~= 1 and version("current") == trying and tonumber(read("trial") or "") == n + 1 then
+                write("trial", tostring(n))
+            end
+            return quit(self, code, ...)
+        end
     end
 end
 local running = version("current")

@@ -60,7 +60,8 @@ local DEFAULT_CHOICES = { 5, 10, 15 }
 local WIFI_WAIT = 60        -- seconds to wait for a connection before giving up
 local WIFI_POLL = 2
 local SLEEP_DELAY = 10      -- seconds between the sync ending and sleep, to touch and stay awake
-local TAP_GRACE = 2         -- the tap that opened the card must not count as a touch on it
+local TAP_GRACE = 2         -- the tap that opened the card must not count as a touch elsewhere on it
+local SLEEP_WRAP_LIFE = 30  -- a sleep that has not happened by now is not going to
 local ABANDON_AFTER = 2 * 3600 -- past the end of the morning, an unfinished procedure is let go
 local CLOCK_SANE_YEAR = 2026
 
@@ -74,6 +75,7 @@ local cur        -- the newest instance
 local screen     -- the notice or next card on screen
 local session    -- the card session
 local flow       -- the sync-and-sleep in progress
+local unsaved      -- the day the state could not be written: nothing more starts by itself that day
 local tick, showNext, finishCards, resume
 
 -- ── files ────────────────────────────────────────────────────────────────────
@@ -87,7 +89,15 @@ local function loadState()
 end
 
 local function saveState(st)
-    store.save(STATE_FILE, st)
+    local ok = store.save(STATE_FILE, st)
+    if not ok then unsaved = os.date("%Y-%m-%d") end
+    return ok
+end
+
+-- morningForget drops what was kept for the account this reader was paired with.
+function ZmSync:morningForget()
+    os.remove(PACKET_FILE)
+    os.remove(STATE_FILE)
 end
 
 -- fetchMorningPacket keeps the server's packet. A server that could not build one says so, and the
@@ -150,6 +160,7 @@ local ownShow
 
 local function letSleepScreenBe()
     if ownShow then
+        UIManager:unschedule(letSleepScreenBe)
         require("ui/screensaver").show = ownShow
         ownShow = nil
     end
@@ -168,6 +179,7 @@ local function keepCardWhileAsleep()
         self.screensaver_type, self.show_message, self.overlay_message = "disable", false, nil
         return show(self, ...)
     end
+    UIManager:scheduleIn(SLEEP_WRAP_LIFE, letSleepScreenBe)
 end
 
 local function network()
@@ -187,6 +199,8 @@ local function restoreWifi(st)
     else
         G_reader_settings:makeFalse("wifi_was_on")
     end
+    -- On disk before the note of it is dropped: a power cut between the two puts it back again.
+    G_reader_settings:flush()
     st.wifi = nil
     saveState(st)
 end
@@ -291,7 +305,8 @@ local function dropFlow()
 end
 
 -- finish ends today's procedure. Each part is tried on its own: one that fails must not keep the rest.
-local function finish()
+-- A morning that had not started is left to come, unless failed says that starting it is what failed.
+local function finish(failed)
     dropFlow()
     pcall(closeScreen)
     if session and not session.ended then
@@ -300,7 +315,7 @@ local function finish()
     end
     session = nil
     local st = loadState()
-    st.date, st.step = today(), "done"
+    if failed or (st.date == today() and st.step) then st.date, st.step = today(), "done" end
     pcall(restoreWifi, st)
     saveState(st)
 end
@@ -310,7 +325,7 @@ local function guard(fn)
         local ok, err = pcall(fn, ...)
         if not ok then
             logger.warn("zmsync morning:", err)
-            pcall(finish)
+            pcall(finish, true)
         end
     end
 end
@@ -335,7 +350,7 @@ end
 local function startRead(st, minutes)
     st.step, st.len = "read", minutes * 60
     st.started, st.deadline = now(), now() + st.len
-    saveState(st)
+    if not saveState(st) then return false end
     schedule(st)
     openBook()
     UIManager:show(InfoMessage:new{
@@ -344,6 +359,7 @@ local function startRead(st, minutes)
             .. "\n" .. _("To stop: Tools > Zeitgeist > Morning."),
         timeout = 6,
     })
+    return true
 end
 
 local function startCards(minutes)
@@ -390,9 +406,9 @@ local function showNotice(st)
         buttons = {
             choices,
             { { text = _("Skip the cards"), callback = guard(function() closeScreen() showNext() end) } },
-            { { text = _("Stop for today"), callback = guard(finish) } },
+            { { text = _("Stop for today"), callback = guard(function() finish() end) } },
         },
-        on_back = guard(finish),
+        on_back = guard(function() finish() end),
     }
     UIManager:show(screen)
 end
@@ -436,11 +452,15 @@ end
 
 local function cancelSleep()
     if not flow or flow.cancelled then return end
-    if now() - flow.shown < TAP_GRACE then return end
     flow.cancelled = true
     letSleepScreenBe()
     UIManager:unschedule(flow.sleep)
     if flow.synced ~= nil then setStatus(_("Staying awake.")) end
+end
+
+-- A touch anywhere keeps the reader awake. Only this has a grace: the buttons and Back always count.
+local function touched()
+    if flow and now() - flow.shown >= TAP_GRACE then cancelSleep() end
 end
 
 local function goToSleep()
@@ -511,21 +531,28 @@ local function connectAndSync()
         return
     end
     local st = loadState()
-    st.wifi = { was_on = net:isWifiOn() == true, was_flag = G_reader_settings:isTrue("wifi_was_on") }
-    saveState(st)
+    -- A record already there is from before wifi was last put back: it holds the reader's own state.
+    st.wifi = st.wifi or { was_on = net:isWifiOn() == true, was_flag = G_reader_settings:isTrue("wifi_was_on") }
+    if not saveState(st) then -- what cannot be written down is not changed
+        syncEnded(false)
+        return
+    end
     flow.give_up = now() + WIFI_WAIT
     pcall(function() net:enableWifi(nil, false) end)
     UIManager:scheduleIn(WIFI_POLL, flow.poll)
 end
 
 showNext = function(note)
+    if flow and flow.synced == nil then return end -- one sync and sleep at a time
     UIManager:unschedule(tick)
     closeScreen()
     local st = loadState()
     st.step = "next"
     saveState(st)
     local title, detail = nextWords(dayOf(cur:morningPacket()), note)
-    flow = { shown = now(), cancelled = false }
+    -- When the card stops being worth showing to somebody waking the reader.
+    local endsAt = epochToday((cur:morningPacket() or {}).window_end) or now()
+    flow = { shown = now(), cancelled = false, expires = math.max(endsAt, now()) + ABANDON_AFTER }
     flow.sync = guard(connectAndSync)
     flow.poll = guard(poll)
     flow.sleep = guard(goToSleep)
@@ -535,7 +562,7 @@ showNext = function(note)
             { { text = _("Back to the book"), callback = guard(function() cancelSleep() closeScreen() end) },
               { text = _("Stay awake"), callback = guard(cancelSleep) } },
         },
-        on_touch = guard(cancelSleep),
+        on_touch = guard(touched),
         on_back = guard(function() cancelSleep() closeScreen() end),
     }
     UIManager.event_hook:registerWidget("InputEvent", screen)
@@ -562,7 +589,7 @@ end)
 resume = function(st)
     local p = cur:morningPacket() or {}
     local endsAt = epochToday(p.window_end)
-    if st.step ~= "next" and endsAt and now() > endsAt + ABANDON_AFTER and not st.forced then
+    if endsAt and now() > endsAt + ABANDON_AFTER and not st.forced then
         finish()
         return
     end
@@ -579,7 +606,7 @@ resume = function(st)
             -- KOReader was restarted during the cards: the rest of the timebox.
             startCards(math.max(1, math.ceil((st.deadline - now()) / 60)))
         end
-    elseif st.step == "next" and not (flow and screen) then
+    elseif st.step == "next" and not flow then
         showNext()
     end
 end
@@ -589,7 +616,7 @@ end
 function ZmSync:morningStart(forced)
     cur = self
     guard(function()
-        if not clockSane() then return end
+        if not clockSane() or (unsaved == today() and not forced) then return end
         local st = loadState()
         if st.date == today() and st.step and not forced then
             if ACTIVE[st.step] then resume(st) end
@@ -605,13 +632,15 @@ function ZmSync:morningStart(forced)
         st = loadState()
         st.date, st.forced = today(), forced or nil
         local day = dayOf(self:morningPacket())
-        startRead(st, tonumber(day.read_minutes) or DEFAULT_READ_MINUTES)
+        if not startRead(st, tonumber(day.read_minutes) or DEFAULT_READ_MINUTES) and forced then
+            UIManager:show(InfoMessage:new{ text = _("Not started: this reader could not save.") })
+        end
     end)()
 end
 
 function ZmSync:morningStop()
     cur = self
-    guard(finish)()
+    guard(function() finish() end)()
 end
 
 -- ── KOReader's events ────────────────────────────────────────────────────────
@@ -634,6 +663,8 @@ function ZmSync:onResume()
     cur = self
     guard(function()
         letSleepScreenBe()
+        -- The card left up from a sleep long ago gives way to the book.
+        if screen and flow and flow.synced ~= nil and now() > flow.expires then closeScreen() end
         self:morningStart()
     end)()
 end

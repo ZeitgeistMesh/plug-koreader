@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"context"
 	"fmt"
 	"net/http"
@@ -191,6 +192,15 @@ func TestMorningWithNoReadingHabit(t *testing.T) {
 	}
 }
 
+func TestMorningWindowEndingBeforeItsUsualStart(t *testing.T) {
+	for _, c := range []struct{ end, start string }{{"04:00", "00:00"}, {"05:00", "00:00"}, {"06:00", "05:00"}} {
+		p := packetOf(t, morningApp(t, morningFixture(), on(map[string]any{"window_end": c.end})))
+		if p.WindowStart != c.start || p.WindowEnd != c.end || p.WindowStart >= p.WindowEnd {
+			t.Fatalf("end %s gave %s-%s", c.end, p.WindowStart, p.WindowEnd)
+		}
+	}
+}
+
 // A list that cannot be read must not become an empty packet: the device would replace a good one with it.
 func TestMorningPeerFailureKeepsTheOldPacket(t *testing.T) {
 	for _, c := range []string{capHabitsList, capHabitsDue} {
@@ -263,5 +273,34 @@ func TestMorningSettingsSection(t *testing.T) {
 	s, err := a.loadMorning(t.Context(), tenant(who))
 	if err != nil || s.Enabled || s.WindowStart != "07:00" || s.ReadHabit != "read" {
 		t.Fatalf("%+v %v", s, err)
+	}
+}
+
+// Pairing and syncing name the account the same way, or a reader would drop its grades for nothing.
+func TestPairingAndSyncingNameTheSameAccount(t *testing.T) {
+	a := testApp()
+	pc, err := newPairCode(tenant(who))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.pairCodes.Put(t.Context(), pairCodeTenant(), pc.ID, &pc); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	a.serveAPIPair(w, httptest.NewRequest(http.MethodPost, "/api/pair", strings.NewReader(`{"code":"`+pc.ID+`"}`)))
+	var paired pairReply
+	if err := json.Unmarshal(w.Body.Bytes(), &paired); err != nil || paired.Token == "" {
+		t.Fatalf("pairing: %d %s", w.Code, w.Body)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/api/ingest", strings.NewReader(`{"events":[]}`))
+	r.Header.Set("Authorization", "Bearer "+paired.Token)
+	w = httptest.NewRecorder()
+	a.serveIngest(w, r)
+	var synced ingestReply
+	if err := json.Unmarshal(w.Body.Bytes(), &synced); err != nil || synced.Account == "" || synced.Account != paired.Account {
+		t.Fatalf("paired %q, sync %q: %s", paired.Account, synced.Account, w.Body)
+	}
+	if strings.Contains(paired.Account, who) || paired.Account == accountID("someone else") {
+		t.Fatalf("account id %q", paired.Account)
 	}
 }

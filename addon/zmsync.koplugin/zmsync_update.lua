@@ -83,9 +83,18 @@ function ZmSync:noteAddonVersion(v)
     if type(v) == "string" and v:match("^%w+$") then self.settings:saveSetting("addon_latest", v) end
 end
 
+-- rejectedVersion is the last version the loader had to leave.
+function ZmSync:rejectedVersion()
+    local s = self.plugin_root and io.open(self.plugin_root .. "rejected", "rb")
+    if not s then return nil end
+    local v = (s:read("*a") or ""):match("^%w+")
+    s:close()
+    return v
+end
+
 function ZmSync:updateReady()
     local latest = self.settings:readSetting("addon_latest")
-    return latest ~= nil and latest ~= self:installedVersion()
+    return latest ~= nil and latest ~= self:installedVersion() and latest ~= self:rejectedVersion()
 end
 
 -- ── the checked connection ───────────────────────────────────────────────────
@@ -190,14 +199,26 @@ function ZmSync:installAddon(raw)
         end
         hashes[name], files[name] = f.sha256, f.body
     end
-    if not files["zmsync_core.lua"] then return nil, _("the reply has no plugin in it") end
+    -- The whole set or nothing: a missing file would be taken from the copy on the reader, and the
+    -- two were never run together.
+    local needed = { "ca.pem" }
+    for _i, m in ipairs(self.loader_modules) do needed[#needed + 1] = m .. ".lua" end
+    for _i, name in ipairs(needed) do
+        if not files[name] then return nil, T(_("the reply lacks %1"), name) end
+    end
     local v = versionOf(hashes)
     if v ~= res.version then return nil, _("the files do not match their version") end
     if v == self:installedVersion() then return nil, _("that version is already installed") end
+    if v == self:rejectedVersion() then
+        return nil, _("that version did not start on this reader. Copy the folder again to retry it")
+    end
 
     local root = self.plugin_root
-    local dir = root .. "versions/" .. v
+    local final = root .. "versions/" .. v
+    -- Written beside its place, so that a failure can only remove what was written here.
+    local dir = final .. ".new"
     lfs().mkdir(root .. "versions")
+    removeDir(dir)
     lfs().mkdir(dir)
     for name, body in pairs(files) do
         local wrote, werr = writeFile(dir .. "/" .. name, body)
@@ -206,6 +227,8 @@ function ZmSync:installAddon(raw)
             return nil, T(_("could not write: %1"), tostring(werr))
         end
     end
+    removeDir(final)
+    if not os.rename(dir, final) then return nil, _("could not write") end
     -- The one that runs now becomes "previous", then "current" moves. A power cut between the two
     -- leaves the running version current.
     local was = self.code_version
@@ -214,11 +237,13 @@ function ZmSync:installAddon(raw)
     else
         os.remove(root .. "previous")
     end
+    -- "copied" comes with every copy of the folder; its absence says the version is newer than the copy.
+    os.remove(root .. "copied")
+    if readFile(root .. "copied") then return nil, _("could not write") end
     if not writeFile(root .. "base", self.shipped_id) or not writeFile(root .. "trial", "0") or not writeFile(root .. "current", v) then
         os.remove(root .. "trial")
         return nil, _("could not write")
     end
-    os.remove(root .. "rejected")
     -- Only the new one and the one it replaces are kept.
     local listed, iter, state = pcall(lfs().dir, root .. "versions")
     if listed then

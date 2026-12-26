@@ -154,13 +154,61 @@ test("a new version that stayed up is kept", function()
     eq(boot().code_version, v)
 end)
 
-test("copying the folder again drops the downloaded version", function()
+test("copying the folder again drops the downloaded version, even the same files", function()
     install_copy()
     update({ ["zmsync_vision.lua"] = newer() })
-    local f = io.open(ROOT .. "zmsync_core.lua", "ab")
-    f:write("\n-- copied by hand\n")
-    f:close()
+    eq(boot().code_version ~= nil, true)
+    os.execute("cp '" .. ADDON .. "'/* '" .. ROOT .. "'")
     eq(boot().code_version, nil)
+end)
+
+test("a version that was rolled back is not installed again", function()
+    install_copy()
+    local bad = { ["zmsync_morning.lua"] = "error('boom')\n" }
+    local v = update(bad)
+    boot()
+    eq(read(ROOT .. "rejected"), v)
+    local v2, why, p = update(bad)
+    eq(v2, nil)
+    eq(why ~= nil, true)
+    p:noteAddonVersion(v)
+    eq(p:updateReady(), false)
+end)
+
+test("closing KOReader quickly, twice, does not roll back a good version", function()
+    install_copy()
+    local v = update({ ["zmsync_vision.lua"] = newer() })
+    for _ = 1, 4 do
+        eq(boot().code_version, v)
+        W.UI:quit()
+    end
+end)
+
+test("an update without one of the plugin's files is refused", function()
+    install_copy()
+    local p = boot()
+    reply = package_of({ ["zmsync_vision.lua"] = newer() })
+    local names, lines, kept = {}, {}, {}
+    for _, f in ipairs(reply.files) do
+        if f.name ~= "zmsync_store.lua" then
+            kept[#kept + 1] = f
+            lines[#lines + 1] = f.name .. " " .. f.sha256 .. "\n"
+        end
+    end
+    reply.files, reply.version = kept, W.sha256(table.concat(lines)):sub(1, 16)
+    eq(p:installAddon("x"), nil)
+end)
+
+test("a full disk while installing the version gone back from keeps its folder", function()
+    install_copy()
+    local v1 = update({ ["zmsync_vision.lua"] = newer() })
+    update({ ["zmsync_vision.lua"] = newer() .. "-- again\n" })
+    local p = boot() -- runs the second; the first is "previous"
+    reply = package_of({ ["zmsync_vision.lua"] = newer() })
+    W.disk_full = true
+    eq(p:installAddon("x"), nil)
+    W.disk_full = false
+    eq(read(ROOT .. "versions/" .. v1 .. "/zmsync_vision.lua"), newer())
 end)
 
 local failed = 0

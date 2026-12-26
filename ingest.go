@@ -145,6 +145,8 @@ type ingestReply struct {
 	// AddonVersion names the plugin this server now has; the reader offers "Update addon" when it
 	// differs from the one it runs.
 	AddonVersion string `json:"addon_version,omitempty"`
+	// Account is accountID of the device's owner, the same value pairing gave.
+	Account string `json:"account,omitempty"`
 
 	Accepted  int  `json:"accepted"`
 	Duplicate int  `json:"duplicate"`
@@ -244,6 +246,7 @@ func (a *app) serveIngest(w http.ResponseWriter, r *http.Request) {
 	res := a.storeEvents(r.Context(), tk, dev, req.Events)
 	res.Device = dev.Name
 	res.AddonVersion = addonVersion()
+	res.Account = accountID(dev.Account)
 	res.Book = a.receiptFor(r.Context(), tk, req.CurrentBook, req.Events)
 	res.Position = a.syncPosition(r.Context(), tk, dev, req.Position)
 

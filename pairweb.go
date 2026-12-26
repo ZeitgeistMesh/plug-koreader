@@ -384,7 +384,14 @@ type pairReply struct {
 	OK         bool   `json:"ok"`
 	Token      string `json:"token,omitempty"`
 	DeviceName string `json:"device_name,omitempty"`
+	Account    string `json:"account,omitempty"`
 	Message    string `json:"message"`
+}
+
+// accountID lets a paired device tell whether it is paired with the same account as before, without
+// being told who that is.
+func accountID(account string) string {
+	return sum([]byte("zmsync account\x00" + account))[:16]
 }
 
 // serveAPIPair exchanges a typed code for a device token.
@@ -409,6 +416,6 @@ func (a *app) serveAPIPair(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, pairReply{Message: err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, pairReply{OK: true, Token: token, DeviceName: dev.Name,
+	writeJSON(w, http.StatusOK, pairReply{OK: true, Token: token, DeviceName: dev.Name, Account: accountID(dev.Account),
 		Message: "Paired as " + dev.Name + "."})
 }
