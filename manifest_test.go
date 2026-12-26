@@ -29,6 +29,7 @@ func testApp() *app {
 		catalogs:   dblib.NewFakeDocStore[Catalog](),
 		chunks:     dblib.NewFakeDocStore[CatalogChunk](),
 		progress:   dblib.NewFakeDocStore[Progress](),
+		morning:    dblib.NewFakeDocStore[MorningSettings](),
 		secrets:    secretbox.Guard{Box: secretbox.New("a test key"), Name: "TEST_"},
 		refreshing: map[string]bool{},
 		files:      newFileCache(os.TempDir()+"/plug-reader-test-"+newID(), 1<<20, time.Hour, 1<<16),

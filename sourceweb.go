@@ -123,6 +123,12 @@ func (a *app) settingsAction(r *http.Request, caller string) (string, bool) {
 	case "delete":
 		a.handleSourceDelete(r.Context(), caller, tk, map[string]any{"caller_user_id": caller})
 		return ui.StatusDisconnected, false
+	case morningSave:
+		res := a.handleMorningSettingsSet(r.Context(), caller, tk, morningForm(r))
+		if e, _ := res["error"].(string); e != "" {
+			return e, true
+		}
+		return res["body"].(string), false
 	}
 	return "", false
 }
@@ -146,6 +152,11 @@ func (a *app) settingsBody(r *http.Request, tk dblib.TenantKey, note string, bad
 	if r.Method == http.MethodPost && r.FormValue("do") == "test" {
 		// A test never changes what is saved, so the form keeps what the person typed.
 		url, user = r.FormValue("url"), r.FormValue("username")
+	}
+	// A save of the morning section answers in that section, not under the book server's buttons.
+	morningNote, morningBad := "", false
+	if r.Method == http.MethodPost && r.FormValue("do") == morningSave {
+		morningNote, morningBad, note, bad = note, bad, "", false
 	}
 	line, state := note, "ok"
 	switch {
@@ -197,7 +208,9 @@ func (a *app) settingsBody(r *http.Request, tk dblib.TenantKey, note string, bad
 	}
 	fmt.Fprintf(&b, `<p id="rd-result" class="rd-result %s" role="status" aria-live="polite"><span class="rd-wait">%s</span><span class="rd-msg">%s%s</span></p>`,
 		state, html.EscapeString(ui.StatusTesting), icon, html.EscapeString(line))
-	b.WriteString(`</form></div>`)
+	b.WriteString(`</form>`)
+	b.WriteString(a.morningSection(r.Context(), tk.Subject, tk, morningNote, morningBad))
+	b.WriteString(`</div>`)
 	return b.String()
 }
 

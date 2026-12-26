@@ -65,6 +65,8 @@ type app struct {
 	// Stars and tags are vision's; this is the cache of vision's answer and the way to
 	// ask it (annotate.go).
 	vision  visionPeer
+	// morning is each person's choices for the e-reader's morning procedure (morning.go).
+	morning dblib.DocStore[MorningSettings]
 	ann     *annCache
 	annOnce sync.Once
 
@@ -141,7 +143,12 @@ func main() {
 		log.Fatalf("plug-reader: progress store: %v", err)
 	}
 
-	a := &app{items: items, webGroup: base.WebGroup,
+	morning, err := dblib.NewPostgresDocStore[MorningSettings](ctx, pg, collMorning)
+	if err != nil {
+		log.Fatalf("plug-reader: morning store: %v", err)
+	}
+
+	a := &app{morning: morning, items: items, webGroup: base.WebGroup,
 		devices: devices, pairCodes: pairCodes, events: events, tokens: tokens, cards: cards,
 		index: newIndexCache(), sources: sources, catalogs: catalogs, chunks: chunks, progress: progress,
 		secrets: secretbox.GuardFromEnv("PLUG_READER_"), refreshing: map[string]bool{},
@@ -178,6 +185,7 @@ func main() {
 			mux.HandleFunc("/api/vision/due", a.serveVisionDue)
 			mux.HandleFunc("/api/vision/cards", a.serveVisionCards)
 			mux.HandleFunc("/api/vision/grade", a.serveVisionGrade)
+			mux.HandleFunc("/api/morning", a.serveMorningPacket)
 
 			// The human half, behind the ordinary gate.
 			mux.HandleFunc("/", a.serveReadingRoot)
@@ -294,7 +302,7 @@ func (a *app) manifest(base plugcfg.Base) xats.Manifest {
 		// and the required scopes on each. That is what mesh.verify checks, and
 		// verify_contract_test.go asserts it here so a drift is a failing test rather
 		// than a failed release.
-		Capabilities: append(append(append(append(a.item.Capabilities(), sourceCapabilities()...), catalogCapabilities()...), progressCapabilities()...), pastListCapability(), readingSessionsCapability(), calendarCapability(), quoteListCapability(), quoteExportCapability(), cardsExportCapability(), lifeGoalsCapability()), // pastlist.go, quotelist.go, quoteexport.go
+		Capabilities: append(append(append(append(append(a.item.Capabilities(), morningCapabilities()...), sourceCapabilities()...), catalogCapabilities()...), progressCapabilities()...), pastListCapability(), readingSessionsCapability(), calendarCapability(), quoteListCapability(), quoteExportCapability(), cardsExportCapability(), lifeGoalsCapability()), // pastlist.go, quotelist.go, quoteexport.go
 		Entities:     []xats.EntityDecl{a.item.EntityDecl()},
 	}
 }
@@ -324,6 +332,8 @@ func (a *app) dispatch(ctx context.Context, node string, meta map[string]any) ma
 		return a.handleProgressSet(ctx, caller, tk, meta)
 	case capHighlightAdd:
 		return a.handleHighlightAdd(ctx, caller, tk, meta)
+	case capMorningPacket, capMorningSettingsGet, capMorningSettingsSet:
+		return a.dispatchMorning(ctx, node, caller, tk, meta)
 	}
 	if node == capCalendarGet {
 		return a.handleCalendarGet(ctx, caller, tk, meta)
