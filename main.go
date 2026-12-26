@@ -33,6 +33,9 @@ type app struct {
 	rt        *plugrun.Runtime
 	publicURL string
 	webGroup  string
+	// attempt limits for /api/pair (pairweb.go)
+	pairLimitOnce       sync.Once
+	pairByAddr, pairAll *flowweb.RateLimiter
 
 	// The reading rail: paired devices, the codes that create them, and the RAW
 	// events a device sends. Raw on purpose — see ingest.go.

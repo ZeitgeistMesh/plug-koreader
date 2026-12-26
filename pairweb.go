@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	"xf/controller/pkg/dblib"
 	"xf/controller/pkg/flowweb"
@@ -394,6 +395,23 @@ func accountID(account string) string {
 	return sum([]byte("zmsync account\x00" + account))[:16]
 }
 
+// Guessing limits for /api/pair, which needs no sign-in. A person who mistypes a code a few times
+// is well inside them; the second limit holds however many addresses the tries come from.
+const (
+	pairPerAddrMinute, pairPerAddrHour = 10, 30
+	pairAllMinute, pairAllHour         = 100, 1000
+)
+
+// pairAllowed counts one try and reports whether it may be made. An address that is over its own
+// limit does not use up the shared one.
+func (a *app) pairAllowed(r *http.Request) bool {
+	a.pairLimitOnce.Do(func() {
+		a.pairByAddr = flowweb.NewRateLimiter(pairPerAddrMinute, time.Minute, pairPerAddrHour, time.Hour)
+		a.pairAll = flowweb.NewRateLimiter(pairAllMinute, time.Minute, pairAllHour, time.Hour)
+	})
+	return a.pairByAddr.Allow(flowweb.ClientIP(r)) && a.pairAll.Allow("all")
+}
+
 // serveAPIPair exchanges a typed code for a device token.
 //
 // THE TOKEN IS RETURNED EXACTLY ONCE, here. It is never stored in plaintext and there is
@@ -402,6 +420,10 @@ func accountID(account string) string {
 func (a *app) serveAPIPair(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, pairReply{Message: "POST a pairing code"})
+		return
+	}
+	if !a.pairAllowed(r) {
+		writeJSON(w, http.StatusTooManyRequests, pairReply{Message: "Too many tries. Wait a few minutes, then try again."})
 		return
 	}
 	var req pairRequest
