@@ -2,6 +2,7 @@
 package main
 
 import (
+	"database/sql"
 	"context"
 	"log"
 	"net/http"
@@ -22,11 +23,14 @@ import (
 	"xf/controller/pkg/plugrun"
 	"xf/controller/pkg/resource"
 	"xf/controller/pkg/secretbox"
+	"xf/controller/pkg/userpurge"
 	"xf/controller/pkg/xats"
 )
 
 type app struct {
+	db        *sql.DB
 	items     dblib.DocStore[Book]
+	closed *userpurge.ClosedTable // who is being deleted (account.go); nil when deletion is off
 	item      *resource.Resource[Book]
 	// test seam for emitReadingChanged (readingchanged.go)
 	readingSaid func(subject, workspace string)
@@ -153,7 +157,7 @@ func main() {
 		log.Fatalf("plug-reader: morning store: %v", err)
 	}
 
-	a := &app{morning: morning, items: items, webGroup: base.WebGroup,
+	a := &app{db: pg.DB(), morning: morning, items: items, webGroup: base.WebGroup,
 		devices: devices, pairCodes: pairCodes, events: events, tokens: tokens, cards: cards,
 		index: newIndexCache(), sources: sources, catalogs: catalogs, chunks: chunks, progress: progress,
 		secrets: secretbox.GuardFromEnv("PLUG_READER_"), refreshing: map[string]bool{},
@@ -162,7 +166,15 @@ func main() {
 		publicURL: plugcfg.Env("PLUG_READER_PUBLIC_URL", plugcfg.SvcURL("reader"))}
 	a.item = a.itemEntity()
 
+	// Account deletion is set up before anything is answered.
+	purge, perr := a.openDeletion(ctx)
+	if perr != nil {
+		log.Printf("plug-reader: account deletion is off: %v", perr)
+		purge = nil
+	}
+
 	rt, err := plugrun.Run(ctx, plugrun.Spec{
+		UserPurge: purge,
 		// The component is registered with prosody, and plugrun opens the link from
 		// exactly these two. Leave them out and the component NEVER CONNECTS while
 		// nothing on this side says so — only prosody complains, bouncing a delivery
