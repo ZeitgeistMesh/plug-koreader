@@ -233,6 +233,9 @@ func TestAStarIsVisionsWriteAndWritesThrough(t *testing.T) {
 		t.Error("the acknowledged tag was not written through")
 	}
 	fv.fail = fmt.Errorf("vision is down")
+	if w := post(url.Values{"_to": {"/tag"}, "action": {"tag"}, "ref": {"koreader:a-p2"}, "back": {`/\evil.example`}}); w.Header().Get("Location") != "/" {
+		t.Errorf("back left the site: %d %q", w.Code, w.Header().Get("Location"))
+	}
 	if w := post(url.Values{"action": {"star"}, "ref": {"koreader:b-p9"}, "on": {"1"}}); w.Code != http.StatusBadGateway {
 		t.Errorf("a failed star: HTTP %d, want 502", w.Code)
 	}

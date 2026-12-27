@@ -32,6 +32,7 @@ import (
 
 	"xf/controller/pkg/plugcfg"
 	"xf/controller/pkg/quotebrowser"
+	"xf/controller/pkg/safepath"
 )
 
 const (
@@ -288,7 +289,7 @@ func (a *app) serveTag(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = r.ParseForm()
 	back := r.FormValue("back")
-	if !strings.HasPrefix(back, "/") || strings.HasPrefix(back, "//") {
+	if !safepath.OnSite(back) {
 		back = "/"
 	}
 	ref, ok := quotebrowser.ParseRef(r.FormValue("ref"), sourceKoreader)
