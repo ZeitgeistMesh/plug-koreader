@@ -464,6 +464,31 @@ function ZmSync:collect(since)
     return events, t
 end
 
+-- readToday is the seconds of reading KOReader's statistics hold, all books, since local midnight
+-- on this device's clock; nil, never 0, when that cannot be read. Pages KOReader still keeps in
+-- memory are not in it.
+function ZmSync:readToday()
+    local conn = self:openStats()
+    if not conn then return nil end
+    local ok, secs = pcall(function()
+        local t = self:pageTable(conn)
+        if not t then return nil end
+        local now = os.time()
+        local d = os.date("*t", now)
+        -- isdst is left nil: on the day the clocks change, midnight had the other one.
+        local midnight = os.time({ year = d.year, month = d.month, day = d.day, hour = 0, min = 0, sec = 0 })
+        local rows = conn:exec(("SELECT coalesce(sum(duration), 0) FROM %s WHERE start_time >= %d AND start_time <= %d")
+            :format(t, midnight, now))
+        return tonumber(rows[1][1])
+    end)
+    pcall(function() conn:close() end)
+    if not ok then
+        logger.warn("zmsync: could not add up today's reading:", secs)
+        return nil
+    end
+    return secs
+end
+
 -- ── annotations ──────────────────────────────────────────────────────────────
 --
 -- Highlights and bookmarks do NOT live in statistics.sqlite3. They live per-book, in the

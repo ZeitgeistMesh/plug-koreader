@@ -25,6 +25,13 @@ switched off or removed, leaves the reader's own sleep screen as it was.
 
 WIFI is turned off again only if this turned it on, which is written down BEFORE it is changed.
 
+READING ALREADY DONE today counts. It is what KOReader's statistics hold for all books since local
+midnight (read only), after asking the open book's statistics to write what they keep in memory.
+KOReader counts the time when a page is turned and caps it per page, so the page on the screen and
+long stays on one page are under-counted. So the statistics only ever shorten the reading asked
+for: on waking with the goal met the cards come at once, and a deadline is never moved later. If
+they cannot be read, the full time is asked for.
+
 TIME. Deadlines are wall-clock times, because KOReader's timers stop while the reader sleeps. The
 hours of the morning and the date are the reader's own clock and time zone: a reader set to the
 wrong zone starts at the wrong hour, and a clock that reads before 2026 starts nothing.
@@ -354,15 +361,45 @@ local function openBook()
     end
 end
 
-local function startRead(st, minutes)
-    st.step, st.len = "read", minutes * 60
+-- readSeconds is today's reading so far, or nil. Nothing here may end the procedure.
+local function readSeconds()
+    pcall(function()
+        local stats = cur.ui and cur.ui.statistics
+        if stats and type(stats.insertDB) == "function" then stats:insertDB() end
+    end)
+    local ok, secs = pcall(function() return cur:readToday() end)
+    if ok and type(secs) == "number" then return secs end
+    return nil
+end
+
+-- goalMet: less than a minute of the goal is left, and at least a minute was read.
+local function goalMet(goal, secs)
+    return secs ~= nil and secs >= 60 and goal - secs < 60
+end
+
+local function readWords(n)
+    return n == 1 and _("You have read 1 minute today.") or T(_("You have read %1 minutes today."), tostring(n))
+end
+
+-- startRead asks for the reading: all of it, or the rest when some of minutes was already read.
+local function startRead(st, minutes, secs)
+    local read = secs and math.floor(secs / 60) or 0
+    local ask = read > 0 and math.ceil((minutes * 60 - secs) / 60) or minutes
+    st.step, st.len, st.goal, st.read = "read", ask * 60, minutes * 60, nil
     st.started, st.deadline = now(), now() + st.len
     if not saveState(st) then return false end
     schedule(st)
     openBook()
+    local greeting
+    if read > 0 then
+        greeting = _("Good morning.") .. " " .. readWords(read) .. " "
+            .. T(_("Read for %1 more; your cards come after."), tostring(ask))
+    else
+        greeting = minutes == 1 and _("Good morning. Read for 1 minute; your cards come after.")
+            or T(_("Good morning. Read for %1 minutes; your cards come after."), tostring(minutes))
+    end
     UIManager:show(InfoMessage:new{
-        text = (minutes == 1 and _("Good morning. Read for 1 minute; your cards come after.")
-            or T(_("Good morning. Read for %1 minutes; your cards come after."), tostring(minutes)))
+        text = greeting
             .. "\n" .. _("To stop: Tools > Zeitgeist > Morning."),
         timeout = 6,
     })
@@ -407,9 +444,10 @@ local function showNotice(st)
         end
     end
     local due = #cur:deckCards({})
+    local asks = due == 1 and _("1 card is due. How long?") or T(_("%1 cards are due. How long?"), tostring(due))
     screen = MorningScreen:new{
         title = _("Time for your vision cards"),
-        detail = due == 1 and _("1 card is due. How long?") or T(_("%1 cards are due. How long?"), tostring(due)),
+        detail = st.read and (readWords(st.read) .. "\n" .. asks) or asks,
         buttons = {
             choices,
             { { text = _("Skip the cards"), callback = guard(function() closeScreen() showNext() end) } },
@@ -418,6 +456,16 @@ local function showNotice(st)
         on_back = guard(function() finish() end),
     }
     UIManager:show(screen)
+end
+
+-- alreadyRead goes to the cards with no reading asked for, or with what was left of it dropped.
+local function alreadyRead(st, secs)
+    st.step, st.read = "notice", math.floor(secs / 60)
+    if not saveState(st) then return false end
+    UIManager:unschedule(tick)
+    openBook()
+    showNotice(st)
+    return true
 end
 
 finishCards = function()
@@ -622,7 +670,14 @@ resume = function(st)
         return
     end
     if st.step == "read" then
-        tick()
+        -- st.goal is absent in a state written by the version before, where len was the whole goal.
+        local goal = tonumber(st.goal or st.len)
+        local secs = readSeconds()
+        if goal and st.deadline and now() < st.deadline and goalMet(goal, secs) then
+            alreadyRead(st, secs)
+        else
+            tick()
+        end
     elseif st.step == "notice" then
         if not screen then showNotice(st) end
     elseif st.step == "cards" then
@@ -660,7 +715,15 @@ function ZmSync:morningStart(forced)
         st = loadState()
         st.date, st.forced = today(), forced or nil
         local day = dayOf(self:morningPacket())
-        if not startRead(st, tonumber(day.read_minutes) or DEFAULT_READ_MINUTES) and forced then
+        local minutes = tonumber(day.read_minutes) or DEFAULT_READ_MINUTES
+        local secs = readSeconds()
+        local started
+        if goalMet(minutes * 60, secs) then
+            started = alreadyRead(st, secs)
+        else
+            started = startRead(st, minutes, secs)
+        end
+        if not started and forced then
             UIManager:show(InfoMessage:new{ text = _("Not started: this reader could not save.") })
         end
     end)()
@@ -685,6 +748,14 @@ end
 
 function ZmSync:onReaderReady()
     self:morningStart()
+    -- A book that opens is put on top of what is shown: the cards notice goes back above it.
+    UIManager:nextTick(guard(function()
+        if screen and loadState().step == "notice" then
+            UIManager:close(screen)
+            screen:build()
+            UIManager:show(screen)
+        end
+    end))
 end
 
 function ZmSync:onResume()

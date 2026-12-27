@@ -47,6 +47,11 @@ local function prepared(clock, n, p, opts)
     store.save(PACKET, p or packet())
     store.save(DECK, { deck = { cards = cards(n or 3), nodes = {}, count = n or 3 } })
     W.opened = {}
+    if opts and opts.stats then
+        W.stats = opts.stats
+        local f = assert(io.open(TMP .. "/statistics.sqlite3", "w"))
+        f:close()
+    end
     return W.boot(opts)
 end
 
@@ -665,6 +670,158 @@ test("pairing again asks before unsent grades are dropped, and forgets the old a
     eq(store.load(PACKET), nil, "old packet")
     eq(store.load(STATE), nil, "old state")
     eq(#W.plugin:deckCards({}), 0, "old cards")
+end)
+
+-- ── reading already done today ───────────────────────────────────────────────
+
+local function read(minutes, clock) return { start = clock or at(6, 0), duration = minutes * 60 } end
+
+local function greeting()
+    for i = #W.ui, 1, -1 do if W.ui[i].kind == "info" then return W.ui[i].text end end
+end
+
+local plain = "Good morning. Read for 25 minutes; your cards come after.\nTo stop: Tools > Zeitgeist > Morning."
+
+test("read enough already: straight to the cards, nothing asked", function()
+    prepared(at(7), 3, nil, { stats = { read(20), read(6, at(6, 30)) } })
+    eq(state().step, "notice")
+    eq(greeting(), nil, "no reading asked for")
+    has(W.morning().title, "Time for your vision cards")
+    eq(W.morning().detail, "You have read 26 minutes today.\n3 cards are due. How long?")
+    eq(W.opened[1], TMP .. "/book.epub", "the book is behind the card")
+    W.button("5 min").callback()
+    eq(state().step, "cards")
+end)
+
+test("under a minute left counts as read", function()
+    prepared(at(7), 3, nil, { stats = { { start = at(6), duration = 24 * 60 + 1 } } })
+    eq(state().step, "notice")
+    has(W.morning().detail, "You have read 24 minutes today.")
+end)
+
+test("read in part: only the rest is asked for", function()
+    prepared(at(7), 3, nil, { stats = { { start = at(6), duration = 21 * 60 + 20 } } })
+    eq(greeting(), "Good morning. You have read 21 minutes today. Read for 4 more; your cards come after."
+        .. "\nTo stop: Tools > Zeitgeist > Morning.")
+    eq(state().deadline, at(7, 4))
+    W.run(4 * 60 - 1)
+    eq(W.morning(), nil)
+    W.run(1)
+    eq(W.morning().detail, "3 cards are due. How long?", "the deadline's notice is as it was")
+end)
+
+test("one minute read, one minute left", function()
+    prepared(at(7), 3, nil, { stats = { read(1) } })
+    has(greeting(), "You have read 1 minute today. Read for 24 more;")
+    prepared(at(7), 3, nil, { stats = { read(24) } })
+    has(greeting(), "You have read 24 minutes today. Read for 1 more;")
+end)
+
+test("nothing read, or no statistics: as before", function()
+    for what, stats in pairs({ none = {}, seconds = { { start = at(6), duration = 59 } } }) do
+        prepared(at(7), 3, nil, { stats = stats })
+        eq(greeting(), plain, what)
+        eq(state().deadline, at(7, 25), what)
+    end
+    prepared(at(7))
+    eq(greeting(), plain, "no database")
+    eq(W.plugin:readToday(), nil, "cannot be read is not 0")
+end)
+
+test("statistics that throw: the full time", function()
+    prepared(at(5), 3, nil, { stats = { read(30, at(4)) } })
+    W.stats_broken = true
+    eq(W.plugin:readToday(), nil)
+    W.clock = at(7)
+    W.plugin:onResume()
+    eq(state().step, "read")
+    eq(greeting(), plain)
+    W.run(25 * 60)
+    has(W.morning().title, "Time for your vision cards")
+end)
+
+test("yesterday's reading is not counted, nor pages begun before midnight", function()
+    local midnight = at(0)
+    prepared(at(7), 3, nil, { stats = { read(40, midnight - 3600), read(40, midnight - 1), read(2, midnight),
+        read(40, at(8)) } })
+    eq(W.plugin:readToday(), 120, "from midnight to now")
+    has(greeting(), "You have read 2 minutes today. Read for 23 more;")
+end)
+
+test("start now counts today's reading too", function()
+    prepared(at(14), 3, nil, { stats = { read(10, at(13)) } })
+    eq(state().step, nil)
+    W.plugin:morningStart(true)
+    has(greeting(), "You have read 10 minutes today. Read for 15 more;")
+    W.stats = { read(30, at(13)) }
+    W.plugin:morningStart(true)
+    eq(state().step, "notice")
+    has(W.morning().detail, "You have read 30 minutes today.")
+end)
+
+test("what the open book holds in memory is written first; a failure counts what is on disk", function()
+    local asked = 0
+    prepared(at(7), 3, nil, { stats = { read(10) }, document = true, statistics = { insertDB = function()
+        asked = asked + 1
+        W.stats[#W.stats + 1] = read(15, at(6, 30))
+    end } })
+    eq(asked > 0, true)
+    eq(state().step, "notice")
+    prepared(at(7), 3, nil, { stats = { read(10) }, document = true,
+        statistics = { insertDB = function() error("boom") end } })
+    has(greeting(), "You have read 10 minutes today.")
+end)
+
+test("waking with the goal met goes to the cards before the time", function()
+    prepared(at(7), 3, nil, { stats = {} })
+    W.run(300)
+    W.plugin:onSuspend()
+    W.stats = { read(25, at(7)) }
+    W.clock = at(7, 20)
+    W.plugin:onResume()
+    eq(state().step, "notice")
+    eq(W.morning().detail, "You have read 25 minutes today.\n3 cards are due. How long?")
+    W.run(600)
+    eq(state().step, "notice", "the old deadline does nothing")
+end)
+
+test("statistics that say less never move the deadline", function()
+    prepared(at(7), 3, nil, { stats = { read(10) } })
+    local deadline = state().deadline
+    W.stats = {}
+    W.run(60)
+    W.plugin:onResume()
+    eq(state().step, "read")
+    eq(state().deadline, deadline)
+    W.run(15 * 60)
+    has(W.morning().title, "Time for your vision cards")
+end)
+
+test("a state written by the version before still resumes", function()
+    prepared(at(5), 3, nil, { stats = {} })
+    require("zmsync_store").save(STATE, { date = "2027-03-01", step = "read", len = 25 * 60,
+        started = at(6, 50), deadline = at(7, 15) })
+    W.clock = at(7)
+    W.plugin:onResume()
+    eq(state().step, "read")
+    W.stats = { read(10) }
+    W.plugin:onResume()
+    eq(state().step, "read", "10 of 25")
+    W.stats = { read(25) }
+    W.plugin:onResume()
+    eq(state().step, "notice")
+end)
+
+test("a book that opens does not hide the cards notice", function()
+    prepared(at(7), 3, nil, { stats = { read(30) } })
+    local book = { kind = "book" }
+    W.plugin.ui.document = true
+    W.UI:show(book)
+    W.plugin:onReaderReady()
+    W.run(0)
+    eq(W.top(), W.morning(), "the notice is on top")
+    W.button("Skip the cards").callback()
+    eq(W.morning().title, "Next: Round the park")
 end)
 
 local failed = 0

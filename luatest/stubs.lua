@@ -193,7 +193,31 @@ local function install()
         scaleBySize = function(_, n) return n end }, hasKeys = function() return false end,
         isTouchDevice = function() return true end, input = { group = {} } }
 
+    -- KOReader's statistics database, as far as the plugin asks it: W.stats holds its rows.
+    local SQ3 = { open = function()
+        return {
+            exec = function(_, sql)
+                if W.stats_broken then error("database is locked") end
+                local name = sql:match("sqlite_master WHERE name = '([%w_]+)'")
+                if name then
+                    if name == "page_stat_data" then return { { name } } end
+                    return nil
+                end
+                local from, to = sql:match("^SELECT coalesce%(sum%(duration%), 0%) FROM page_stat_data "
+                    .. "WHERE start_time >= (%d+) AND start_time <= (%d+)$")
+                if not from then error("unexpected query: " .. sql) end
+                local sum = 0
+                for _, r in ipairs(W.stats or {}) do
+                    if r.start >= tonumber(from) and r.start <= tonumber(to) then sum = sum + r.duration end
+                end
+                return { { sum } }
+            end,
+            close = function() end,
+        }
+    end }
+
     local preload = {
+        ["lua-ljsqlite3/init"] = SQ3,
         ["ui/screensaver"] = Saver,
         ["ffi/blitbuffer"] = { COLOR_WHITE = 0, COLOR_BLACK = 1, COLOR_DARK_GRAY = 2 },
         ["ui/widget/buttontable"] = widgetClass("buttons"),
@@ -289,7 +313,7 @@ function W.boot(opts)
         ZmSync = require("main")
     end
     W.ZmSync = ZmSync
-    local ui = { menu = { registerToMainMenu = function() end }, document = opts.document, saveSettings = function() end }
+    local ui = { menu = { registerToMainMenu = function() end }, document = opts.document, statistics = opts.statistics, saveSettings = function() end }
     W.plugin = ZmSync:new{ ui = ui }
     W.run(0)
     return W.plugin
@@ -300,6 +324,7 @@ function W.reset(clock)
     os.execute("rm -rf '" .. TMP .. "' && mkdir -p '" .. TMP .. "'")
     W.clock = clock
     W.opened, W.warnings, W.asleep, W.disk_full = {}, {}, nil, false
+    W.stats, W.stats_broken = nil, false
     G_reader_settings = settingsObject("g", { lastfile = TMP .. "/book.epub", screensaver_type = "cover",
         screensaver_show_message = true, wifi_was_on = false })
     local f = assert(realOpen(TMP .. "/book.epub", "wb")) f:write("x") f:close()
