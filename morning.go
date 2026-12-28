@@ -414,7 +414,8 @@ func matchDay(s MorningSettings, byID map[string]habitRow, date string, day []da
 	usable := func(i int) bool {
 		it := day[i]
 		h, ok := byID[it.id]
-		return ok && i != read && it.state != "done" && it.state != "paused" && h.Kind != "reduce"
+		settled := it.state == "done" || it.state == "paused" || it.state == "no" || it.state == "at_least"
+		return ok && i != read && !settled && h.Kind != "reduce"
 	}
 	if s.NextHabit != "" {
 		for i, it := range day {

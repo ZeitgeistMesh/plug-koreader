@@ -183,6 +183,22 @@ func TestMorningSkipsWhatIsAlreadyDone(t *testing.T) {
 	}
 }
 
+// A habit answered No is settled for the day, with or without its smaller step.
+func TestMorningSkipsAHabitAnsweredNo(t *testing.T) {
+	for _, state := range []string{"no", "at_least"} {
+		peers := morningFixture()
+		peers.due["2027-03-01"] = []any{
+			due("read", "Pages with breakfast", "08:00", "todo"),
+			due("walk", "Round the park", "08:25", state),
+			due("desk", "Tidy the desk", "09:30", "todo"),
+		}
+		p := packetOf(t, morningApp(t, peers, on(nil)))
+		if got := p.Days[0].Next.HabitID; got != "desk" {
+			t.Fatalf("%s: next is %q", state, got)
+		}
+	}
+}
+
 func TestMorningWithNoReadingHabit(t *testing.T) {
 	peers := morningFixture()
 	peers.due[""] = []any{due("stretch", "Stretch", "07:20", "todo"), due("cards", "Card review", "08:45", "todo"), due("desk", "Tidy the desk", "09:30", "todo")}
