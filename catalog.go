@@ -165,14 +165,22 @@ func (a *app) dropChunks(ctx context.Context, tk dblib.TenantKey, c *Catalog) {
 	}
 }
 
-func (a *app) dropCatalog(ctx context.Context, tk dblib.TenantKey) {
-	if old, _ := a.catalogs.Get(ctx, tk, catalogID); old != nil {
+// dropCatalog deletes the saved list and its slices. The list's document is the only thing that names the slices, so when it
+// cannot be read nothing is deleted and the error is returned.
+func (a *app) dropCatalog(ctx context.Context, tk dblib.TenantKey) error {
+	old, err := a.catalogs.Get(ctx, tk, catalogID)
+	if err != nil {
+		log.Printf("plug-reader: the book list of %s was not deleted, it could not be read: %v", tk.Subject, err)
+		return err
+	}
+	if old != nil {
 		a.dropChunks(ctx, tk, old)
 	}
 	_ = a.catalogs.Delete(ctx, tk, catalogID)
 	a.catMem.mu.Lock()
 	delete(a.catMem.m, tk.Workspace+"|"+tk.Subject)
 	a.catMem.mu.Unlock()
+	return nil
 }
 
 // catalogDue says whether a refresh is worth starting: nothing saved, the saved list is for

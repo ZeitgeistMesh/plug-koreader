@@ -39,7 +39,9 @@ func TestALongCatalogIsKeptInChunksAndReadBackWhole(t *testing.T) {
 	if chunks, _ = a.chunks.List(ctx, tk); len(chunks) != 1 {
 		t.Errorf("%d chunks left after a shorter list replaced a longer one", len(chunks))
 	}
-	a.dropCatalog(ctx, tk)
+	if err := a.dropCatalog(ctx, tk); err != nil {
+		t.Fatal(err)
+	}
 	if a.loadCatalog(ctx, tk) != nil {
 		t.Error("the list survived being dropped")
 	}

@@ -11,6 +11,7 @@ package main
 import (
 	"context"
 	"errors"
+	"log"
 	"net/url"
 	"strings"
 
@@ -75,12 +76,24 @@ func cleanSourceURL(raw string, tailnetOK bool) (string, error) {
 	return "https://" + u.Host + strings.TrimRight(u.EscapedPath(), "/"), nil
 }
 
+// loadSource is the saved source for showing, nil when there is none or it could not be read. Whatever writes the source
+// asks readSource instead.
 func (a *app) loadSource(ctx context.Context, tk dblib.TenantKey) *Source {
-	s, err := a.sources.Get(ctx, tk, sourceDocID)
-	if err != nil || s == nil || s.URL == "" {
-		return nil
-	}
+	s, _ := a.readSource(ctx, tk)
 	return s
+}
+
+// readSource is the saved source, nil when there is none.
+func (a *app) readSource(ctx context.Context, tk dblib.TenantKey) (*Source, error) {
+	s, err := a.sources.Get(ctx, tk, sourceDocID)
+	if err != nil {
+		log.Printf("plug-reader: reading the source of %s: %v", tk.Subject, err)
+		return nil, err
+	}
+	if s == nil || s.URL == "" {
+		return nil, nil
+	}
+	return s, nil
 }
 
 // clientFor builds the OPDS client for a saved source.
@@ -148,7 +161,10 @@ func (a *app) handleSourceSet(ctx context.Context, caller string, tk dblib.Tenan
 	if len(user) > 200 || len(pass) > 400 {
 		return errMap(ui.ErrTooLong)
 	}
-	old := a.loadSource(ctx, tk)
+	old, err := a.readSource(ctx, tk)
+	if err != nil { // saved over it, a blank password would take the saved one away
+		return errMap(ui.ErrRead)
+	}
 	s := &Source{ID: sourceDocID, URL: base, Username: user, Subject: tk.Subject, Workspace: tk.Workspace, CreatedAt: nowRFC()}
 	if old != nil {
 		s.CreatedAt = old.CreatedAt
@@ -167,11 +183,14 @@ func (a *app) handleSourceSet(ctx context.Context, caller string, tk dblib.Tenan
 		s.Secret = old.Secret
 	}
 	s.UpdatedAt = nowRFC()
+	// The list goes first: if the save then fails, it is only read again from the same server.
+	if old == nil || old.URL != base || old.Username != user || pass != "" {
+		if err := a.dropCatalog(ctx, tk); err != nil {
+			return errMap(ui.ErrRead)
+		}
+	}
 	if err := a.sources.Put(ctx, tk, sourceDocID, s); err != nil {
 		return errMap(ui.ErrSave)
-	}
-	if old == nil || old.URL != base || old.Username != user || pass != "" {
-		a.dropCatalog(ctx, tk)
 	}
 	return sourceView(s)
 }
@@ -183,7 +202,10 @@ func (a *app) handleSourceTest(ctx context.Context, caller string, tk dblib.Tena
 	if agentprivacy.FromAgent(meta) {
 		return errMap(ui.ErrAgentOnlyYou)
 	}
-	saved := a.loadSource(ctx, tk)
+	saved, err := a.readSource(ctx, tk)
+	if err != nil {
+		return errMap(ui.ErrRead)
+	}
 	s, record := saved, true
 	if raw := plugrun.Str(meta, "url"); strings.TrimSpace(raw) != "" {
 		base, err := cleanSourceURL(raw, a.tailnetOK(ctx, caller))
@@ -239,10 +261,12 @@ func (a *app) handleSourceDelete(ctx context.Context, caller string, tk dblib.Te
 	if agentprivacy.FromAgent(meta) {
 		return errMap(ui.ErrAgentOnlyYou)
 	}
+	if err := a.dropCatalog(ctx, tk); err != nil {
+		return errMap(ui.ErrRead)
+	}
 	if err := a.sources.Delete(ctx, tk, sourceDocID); err != nil {
 		return errMap(ui.ErrSave)
 	}
-	a.dropCatalog(ctx, tk)
 	a.files.dropTenant(tk)
 	return map[string]any{"configured": false, "body": ui.StatusDisconnected}
 }

@@ -15,7 +15,7 @@ type uiText struct {
 	UpdatedLine, ReadingLine, FailedLine, TruncatedLine                                string
 	ColTitle, ColAuthor, ColFormats, DownloadTitle                                     string
 
-	ErrNoURL, ErrHTTPS, ErrNotWeb, ErrTooLong, ErrNoKey, ErrStore, ErrSave, ErrConnectFirst string
+	ErrNoURL, ErrHTTPS, ErrNotWeb, ErrTooLong, ErrNoKey, ErrStore, ErrSave, ErrRead, ErrConnectFirst string
 	ErrAgentOnlyYou, ErrDemo, ErrAuth, ErrUnreachable, ErrAddressBlocked, ErrRedirectOff    string
 	ErrRedirects, ErrStatus, ErrNotCatalog, ErrNoCatalogFound, ErrTooLarge, ErrFileBig      string
 	ErrFetchBook                                                                            string
@@ -73,6 +73,7 @@ var ui = uiText{
 	ErrNoKey:          "Passwords cannot be saved yet because encryption is not set up here.",
 	ErrStore:          "Could not save the password, so try again in a moment.",
 	ErrSave:           "Could not save your settings, so try again in a moment.",
+	ErrRead:           "Could not read your settings, so nothing was changed. Try again in a moment.",
 	ErrConnectFirst:   "Connect your book server in Settings first.",
 	ErrAgentOnlyYou:   "Only you can connect a book server, from your own signed-in page.",
 	ErrDemo:           "The demo cannot connect a book server, so sign in to use your own.",
